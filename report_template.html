@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MODEL PUBLIC SCHOOL Report Cards</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 9mm;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: Arial, "Liberation Sans", "Nimbus Sans", sans-serif;
+      color: #1c2b3a;
+      font-size: 9pt;
+      line-height: 1.18;
+    }
+
+    .report-card {
+      page-break-after: always;
+      page-break-inside: avoid;
+      border: 0.45mm solid #0b3a66;
+      padding: 2mm 2.8mm 1.8mm;
+    }
+
+    .report-card:last-child {
+      page-break-after: auto;
+    }
+
+    .header-table {
+      width: 100%;
+      margin-bottom: 1.4mm;
+    }
+
+    .header-table td {
+      vertical-align: middle;
+      padding: 0;
+    }
+
+    .header-logo-cell {
+      width: 19mm;
+      text-align: left;
+    }
+
+    .header-spacer-cell {
+      width: 19mm;
+    }
+
+    .school-logo {
+      display: block;
+      height: 17mm;
+      width: auto;
+    }
+
+    h1 {
+      margin: 0;
+      text-align: center;
+      color: #0b3a66;
+      font-size: 16pt;
+      font-weight: 800;
+      letter-spacing: 0.13em;
+    }
+
+    .rule {
+      width: 78%;
+      margin: 0.6mm auto 0.7mm;
+      border-top: 0.45mm solid #0b3a66;
+      border-bottom: 0.2mm solid #d0892b;
+      height: 0;
+    }
+
+    .subtitle {
+      margin: 0;
+      text-align: center;
+      color: #3e5166;
+      font-size: 8.5pt;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+    }
+
+    .meta {
+      margin-bottom: 1.8mm;
+    }
+
+    .meta th,
+    .meta td {
+      border: 0.25mm solid #c5d0dc;
+      padding: 0.8mm 1.2mm;
+      vertical-align: middle;
+    }
+
+    .meta th {
+      width: 15%;
+      background: #f3f7fb;
+      color: #0b3a66;
+      font-size: 7.2pt;
+      font-weight: 800;
+      text-align: left;
+      letter-spacing: 0.02em;
+    }
+
+    .meta td {
+      width: 18%;
+      font-size: 8.3pt;
+      font-weight: 700;
+      word-break: break-word;
+    }
+
+    .marks {
+      margin-bottom: 1.8mm;
+    }
+
+    .marks th {
+      background: #0b3a66;
+      color: #ffffff;
+      font-size: 7.6pt;
+      font-weight: 700;
+      text-align: center;
+      padding: 0.9mm 0.8mm;
+      border: 0.25mm solid #0b3a66;
+    }
+
+    .marks td {
+      border: 0.22mm solid #d5dde6;
+      padding: 0.42mm 0.8mm;
+      text-align: center;
+      font-size: 7.7pt;
+    }
+
+    .marks td.subject {
+      text-align: left;
+      font-weight: 700;
+      width: 40%;
+    }
+
+    .marks tbody tr:nth-child(even) td {
+      background: #f6f9fc;
+    }
+
+    .marks tfoot td {
+      background: #e4edf6;
+      font-weight: 800;
+      color: #0b3a66;
+    }
+
+    .bottom td.panel {
+      width: 50%;
+      vertical-align: top;
+    }
+
+    .bottom td.panel-left {
+      padding-right: 1.4mm;
+    }
+
+    .bottom td.panel-right {
+      padding-left: 1.4mm;
+    }
+
+    .panel-box {
+      border: 0.25mm solid #d5dde6;
+      padding: 1.1mm 1.5mm 1.3mm;
+    }
+
+    h2 {
+      margin: 0 0 0.8mm;
+      color: #0b3a66;
+      font-size: 7.8pt;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    .scale th,
+    .co th {
+      background: #e7eef6;
+      color: #0b3a66;
+      font-size: 7.3pt;
+      text-align: left;
+      padding: 0.6mm 1.1mm;
+      border: 0.2mm solid #d5dde6;
+    }
+
+    .scale td,
+    .co td {
+      border: 0.2mm solid #e1e7ee;
+      padding: 0.4mm 1.1mm;
+      font-size: 7.6pt;
+    }
+
+    .scale td.grade,
+    .co td.grade,
+    .marks td.grade {
+      text-align: center;
+      font-weight: 800;
+      width: 18%;
+    }
+
+    .summary {
+      margin-top: 1.8mm;
+    }
+
+    .summary td {
+      background: #f4f7fb;
+      border: 0.22mm solid #d5dde6;
+      padding: 0.9mm 1.3mm;
+      font-size: 8.1pt;
+      vertical-align: top;
+    }
+
+    .summary strong {
+      color: #0b3a66;
+    }
+
+    .pass {
+      color: #0d6b3a;
+      font-weight: 800;
+    }
+
+    .fail {
+      color: #9b1c1c;
+      font-weight: 800;
+    }
+
+    .g-a { color: #0d6b3a; font-weight: 800; }
+    .g-b { color: #0b3a66; font-weight: 800; }
+    .g-c { color: #8a5a00; font-weight: 800; }
+    .g-d { color: #9a3412; font-weight: 800; }
+    .g-e { color: #9b1c1c; font-weight: 800; }
+
+    .chart {
+      display: block;
+      width: 100%;
+      max-height: 33mm;
+      object-fit: contain;
+      margin: 2mm 0 0;
+    }
+
+    .signatures {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 2mm;
+    }
+
+    .signatures td {
+      width: 33.33%;
+      text-align: center;
+      vertical-align: bottom;
+      font-size: 7.6pt;
+      font-weight: 700;
+      color: #1c2b3a;
+    }
+
+    .sig-line {
+      height: 11mm;
+      width: 82%;
+      margin: 0 auto 1.1mm;
+      border-bottom: 0.3mm solid #1c2b3a;
+      text-align: center;
+    }
+
+    .sig-img {
+      display: inline-block;
+      height: 10.5mm;
+      max-width: 100%;
+      width: auto;
+      vertical-align: bottom;
+    }
+  </style>
+</head>
+<body>
+  {% for card in cards %}
+  <article class="report-card">
+    <table class="header-table">
+      <tr>
+        <td class="header-logo-cell">
+          {% if logo_b64 %}
+          <img class="school-logo" src="data:image/png;base64,{{ logo_b64 }}" alt="MPS Logo">
+          {% endif %}
+        </td>
+        <td>
+          <h1>MODEL PUBLIC SCHOOL</h1>
+          <div class="rule"></div>
+          <p class="subtitle">{{ card.term }} Report Card</p>
+        </td>
+        <td class="header-spacer-cell"></td>
+      </tr>
+    </table>
+
+    <table class="meta">
+      <tr>
+        <th>NAME</th>
+        <td>{{ card.full_name }}</td>
+        <th>FATHER'S NAME</th>
+        <td>{{ card.father_name }}</td>
+        <th>MOTHER'S NAME</th>
+        <td>{{ card.mother_name }}</td>
+      </tr>
+      <tr>
+        <th>SR NO</th>
+        <td>{{ card.sr_no }}</td>
+        <th>ROLL NO.</th>
+        <td>{{ card.roll_no }}</td>
+        <th>MOBILE NO</th>
+        <td>{{ card.mobile_no }}</td>
+      </tr>
+      <tr>
+        <th>DOB</th>
+        <td>{{ card.dob }}</td>
+        <th>CLASS</th>
+        <td>{{ card.class_name }}</td>
+        <th>PEN</th>
+        <td>{{ card.pen }}</td>
+      </tr>
+    </table>
+
+    <table class="marks">
+      <thead>
+        <tr>
+          <th>Subjects</th>
+          {% if card.has_ut %}
+          <th>U.T. (20)</th>
+          <th>Term (80)</th>
+          <th>Marks Obt. (100)</th>
+          {% else %}
+          <th>Max. Marks</th>
+          <th>Marks Obt. ({{ card.term_max }})</th>
+          {% endif %}
+          <th>Grade</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in card.rows %}
+        <tr>
+          <td class="subject">{{ row.name }}</td>
+          {% if card.has_ut %}
+          <td>{{ row.ut }}</td>
+          <td>{{ row.term }}</td>
+          <td>{{ row.obt }}</td>
+          {% else %}
+          <td>{{ card.term_max }}</td>
+          <td>{{ row.obt }}</td>
+          {% endif %}
+          <td class="grade {{ row.css }}">{{ row.grade }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td class="subject">Total</td>
+          {% if card.has_ut %}
+          <td>{{ card.total_ut }}</td>
+          <td>{{ card.total_term }}</td>
+          <td>{{ card.total_obt }}</td>
+          {% else %}
+          <td>{{ card.total_max }}</td>
+          <td>{{ card.total_obt }}</td>
+          {% endif %}
+          <td class="grade {{ card.total_css }}">{{ card.total_grade }}</td>
+        </tr>
+      </tfoot>
+    </table>
+
+    <table class="bottom">
+      <tr>
+        <td class="panel panel-left">
+          <div class="panel-box">
+            <h2>Grade Scale</h2>
+            <table class="scale">
+              <thead>
+                <tr>
+                  <th>Marks</th>
+                  <th>Grade</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for band in grade_scale %}
+                <tr>
+                  <td>{{ band.range }}</td>
+                  <td class="grade {{ band.css }}">{{ band.grade }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </td>
+        <td class="panel panel-right">
+          <div class="panel-box">
+            <h2>{{ card.grading_title }}</h2>
+            <table class="co">
+              <thead>
+                <tr>
+                  <th>Subject / Area</th>
+                  <th>Grade</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in card.co_scholastic %}
+                <tr>
+                  <td>{{ item.area }}</td>
+                  <td class="grade {{ item.css }}">{{ item.grade }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </td>
+      </tr>
+    </table>
+
+    <table class="summary">
+      <tr>
+        <td><strong>Total:</strong> {{ card.total_display }}</td>
+        <td><strong>Percentage:</strong> {{ card.percentage }}</td>
+        <td><strong>Result:</strong> <span class="{{ card.result_css }}">{{ card.result }}</span></td>
+        <td><strong>Class Rank:</strong> {{ card.rank }}</td>
+      </tr>
+      <tr>
+        <td colspan="4"><strong>Teacher's Remark:</strong> {{ card.remark }}</td>
+      </tr>
+    </table>
+
+    <img class="chart" src="data:image/png;base64,{{ card.chart }}" alt="Subject marks chart">
+
+    <table class="signatures">
+      <tr>
+        <td>
+          <div class="sig-line"></div>
+          Parent Signature
+        </td>
+        <td>
+          <div class="sig-line"></div>
+          Class Teacher Signature
+        </td>
+        <td>
+          <div class="sig-line">
+            {% if principal_sig_b64 %}
+            <img class="sig-img" src="data:image/png;base64,{{ principal_sig_b64 }}" alt="Principal Signature">
+            {% endif %}
+          </div>
+          Principal Signature
+        </td>
+      </tr>
+    </table>
+  </article>
+  {% endfor %}
+</body>
+</html>

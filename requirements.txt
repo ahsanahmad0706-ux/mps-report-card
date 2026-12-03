@@ -1,0 +1,9 @@
+streamlit
+weasyprint
+matplotlib
+pandas
+Pillow
+Jinja2
+SQLAlchemy
+psycopg2-binary
+openpyxl
