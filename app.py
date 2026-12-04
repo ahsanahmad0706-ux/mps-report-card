@@ -1306,43 +1306,162 @@ def render_add_teacher() -> None:
             st.info("Add classes before creating a teacher.")
             return
         assigned = st.selectbox("Assigned class", classes, key="new_teacher_class")
-        if not st.button("Create teacher"):
-            return
-        clean_username = username.strip().lower()
-        if not re.fullmatch(r"[a-z0-9._-]{3,40}", clean_username):
-            st.error("Username must be 3–40 characters: letters, numbers, dots, underscores, or hyphens.")
-            return
-        if not full_name.strip():
-            st.error("Enter the teacher's name.")
-            return
-        if len(password) < 8:
-            st.error("Use at least 8 characters for the temporary password.")
-            return
-        try:
-            with db() as conn:
-                conn.execute(
-                    text(
-                        """
-                        INSERT INTO teachers (username, password_hash, full_name, role, assigned_class)
-                        VALUES (:username, :password_hash, :full_name, 'teacher', :assigned_class)
-                        """
-                    ),
-                    {
-                        "username": clean_username,
-                        "password_hash": hash_password(password),
-                        "full_name": full_name.strip(),
-                        "assigned_class": assigned,
-                    },
-                )
-        except Exception as exc:
-            message = public_db_error(exc)
-            if "teachers_username_key" in message or "duplicate key" in message.lower():
-                st.error("That username is already in use.")
-            else:
-                st.error(f"Could not create the teacher. {message}")
-            return
-        st.success(f"Teacher '{clean_username}' can now sign in for {assigned}.")
-        st.rerun()
+        if st.button("Create teacher", key="create_teacher_btn"):
+            clean_username = username.strip().lower()
+            if not re.fullmatch(r"[a-z0-9._-]{3,40}", clean_username):
+                st.error("Username must be 3–40 characters: letters, numbers, dots, underscores, or hyphens.")
+                return
+            if not full_name.strip():
+                st.error("Enter the teacher's name.")
+                return
+            if len(password) < 8:
+                st.error("Use at least 8 characters for the temporary password.")
+                return
+            try:
+                with db() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            INSERT INTO teachers (username, password_hash, full_name, role, assigned_class)
+                            VALUES (:username, :password_hash, :full_name, 'teacher', :assigned_class)
+                            """
+                        ),
+                        {
+                            "username": clean_username,
+                            "password_hash": hash_password(password),
+                            "full_name": full_name.strip(),
+                            "assigned_class": assigned,
+                        },
+                    )
+            except Exception as exc:
+                message = public_db_error(exc)
+                if "teachers_username_key" in message or "duplicate key" in message.lower():
+                    st.error("That username is already in use.")
+                else:
+                    st.error(f"Could not create the teacher. {message}")
+                return
+            st.success(f"Teacher '{clean_username}' can now sign in for {assigned}.")
+            st.rerun()
+
+        teacher_accounts = [row for row in existing_teachers if row["role"] == "teacher"]
+        if teacher_accounts:
+            st.divider()
+            st.markdown("**Edit or remove class teacher**")
+            teacher_map = {
+                f"{row['full_name']} (@{row['username']} — {row['assigned_class']})": row
+                for row in teacher_accounts
+            }
+            selected_label = st.selectbox(
+                "Select teacher to edit",
+                list(teacher_map.keys()),
+                key="select_edit_teacher",
+            )
+            selected_teacher = teacher_map[selected_label]
+            old_username = selected_teacher["username"]
+
+            edit_username = st.text_input(
+                "Username",
+                value=old_username,
+                key=f"edit_teacher_username_{old_username}",
+            )
+            edit_full_name = st.text_input(
+                "Full name",
+                value=selected_teacher["full_name"],
+                key=f"edit_teacher_name_{old_username}",
+            )
+            default_class_idx = (
+                classes.index(selected_teacher["assigned_class"])
+                if selected_teacher["assigned_class"] in classes
+                else 0
+            )
+            edit_assigned = st.selectbox(
+                "Assigned class",
+                classes,
+                index=default_class_idx,
+                key=f"edit_teacher_class_{old_username}",
+            )
+            edit_password = st.text_input(
+                "New password (leave blank to keep current password)",
+                type="password",
+                key=f"edit_teacher_password_{old_username}",
+            )
+
+            col_save, col_del = st.columns(2)
+            with col_save:
+                if st.button("Save changes", key=f"save_teacher_btn_{old_username}", use_container_width=True):
+                    clean_edit_username = edit_username.strip().lower()
+                    if not re.fullmatch(r"[a-z0-9._-]{3,40}", clean_edit_username):
+                        st.error("Username must be 3–40 characters: letters, numbers, dots, underscores, or hyphens.")
+                        return
+                    if not edit_full_name.strip():
+                        st.error("Enter the teacher's name.")
+                        return
+                    if edit_password and len(edit_password) < 8:
+                        st.error("Use at least 8 characters for the new password.")
+                        return
+                    try:
+                        with db() as conn:
+                            if edit_password:
+                                conn.execute(
+                                    text(
+                                        """
+                                        UPDATE teachers
+                                        SET username = :new_username,
+                                            full_name = :full_name,
+                                            assigned_class = :assigned_class,
+                                            password_hash = :password_hash
+                                        WHERE username = :old_username AND role = 'teacher'
+                                        """
+                                    ),
+                                    {
+                                        "new_username": clean_edit_username,
+                                        "full_name": edit_full_name.strip(),
+                                        "assigned_class": edit_assigned,
+                                        "password_hash": hash_password(edit_password),
+                                        "old_username": old_username,
+                                    },
+                                )
+                            else:
+                                conn.execute(
+                                    text(
+                                        """
+                                        UPDATE teachers
+                                        SET username = :new_username,
+                                            full_name = :full_name,
+                                            assigned_class = :assigned_class
+                                        WHERE username = :old_username AND role = 'teacher'
+                                        """
+                                    ),
+                                    {
+                                        "new_username": clean_edit_username,
+                                        "full_name": edit_full_name.strip(),
+                                        "assigned_class": edit_assigned,
+                                        "old_username": old_username,
+                                    },
+                                )
+                    except Exception as exc:
+                        message = public_db_error(exc)
+                        if "teachers_username_key" in message or "duplicate key" in message.lower():
+                            st.error("That username is already in use.")
+                        else:
+                            st.error(f"Could not update the teacher. {message}")
+                        return
+                    st.success(f"Updated '{clean_edit_username}' ({edit_assigned}).")
+                    st.rerun()
+
+            with col_del:
+                if st.button("Delete teacher", key=f"delete_teacher_btn_{old_username}", use_container_width=True):
+                    try:
+                        with db() as conn:
+                            conn.execute(
+                                text("DELETE FROM teachers WHERE username = :username AND role = 'teacher'"),
+                                {"username": old_username},
+                            )
+                    except Exception as exc:
+                        st.error(f"Could not delete the teacher. {public_db_error(exc)}")
+                        return
+                    st.success(f"Removed teacher '{old_username}'.")
+                    st.rerun()
 
 
 def render_sidebar(user: dict) -> None:
