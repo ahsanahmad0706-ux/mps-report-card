@@ -1,8 +1,8 @@
 """MODEL PUBLIC SCHOOL — multi-teacher report card portal.
 
 Teachers sign in, enter marks for their assigned class, and download A4
-report cards. Administrators can work with every class and download a
-whole-school PDF.
+report cards. Administrators can work with every class, inspect school
+statistics, and download a whole-school PDF.
 
 Run: streamlit run app.py
 """
@@ -458,6 +458,18 @@ def none_if_blank(value):
     return text_value
 
 
+def normalize_gender(value) -> str | None:
+    raw = none_if_blank(value)
+    if raw is None:
+        return None
+    token = raw.strip().lower()
+    if token in {"m", "male", "boy", "boys", "b"}:
+        return "Boy"
+    if token in {"f", "female", "girl", "girls", "g"}:
+        return "Girl"
+    return raw.strip().title()
+
+
 def parse_dob(value) -> date | None:
     if value is None or value == "":
         return None
@@ -855,7 +867,6 @@ def cards_from_data(payload: dict, on_progress=None) -> list[dict]:
                     term_series.append((t_name, scores))
             y_max = 100
         else:
-            # Nursery / LKG: plot current term on its native scale (50 or 100), plus other saved terms scaled to match
             y_max = term_max_marks(class_name, selected_term)
             for t_name in TERMS:
                 rec = record_map.get((student["id"], t_name))
@@ -1030,18 +1041,6 @@ def read_uploaded_table(uploaded) -> pd.DataFrame:
         except ImportError as exc:
             raise ValueError("Excel uploads need openpyxl. Install it with pip install openpyxl.") from exc
     raise ValueError("Upload a .csv or .xlsx file.")
-
-
-def normalize_gender(value) -> str | None:
-    raw = none_if_blank(value)
-    if raw is None:
-        return None
-    token = raw.strip().lower()
-    if token in {"m", "male", "boy", "boys", "b"}:
-        return "Boy"
-    if token in {"f", "female", "girl", "girls", "g"}:
-        return "Girl"
-    return raw.strip().title()
 
 
 def prepare_upload_rows(frame: pd.DataFrame, allowed: set[str]) -> tuple[list[dict], list[str]]:
@@ -1884,7 +1883,7 @@ def render_marks(user: dict) -> None:
     else:
         header = st.columns([3, 1, 1, 1])
         header[0].markdown("**Subjects**")
-        header[1].markdown(f"**Max. Marks**")
+        header[1].markdown("**Max. Marks**")
         header[2].markdown(f"**Marks Obt. ({max_single})**")
         header[3].markdown("**Grade**")
         for code, name in class_subjects:
@@ -2112,7 +2111,12 @@ def _plot_class_strength_chart(class_df: pd.DataFrame):
     max_val = max([1, *boys, *girls, *unspecified])
     ax.set_ylim(0, max_val * 1.22)
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=25 if len(labels) > 6 else 0, ha="right" if len(labels) > 6 else "center", fontsize=9)
+    ax.set_xticklabels(
+        labels,
+        rotation=25 if len(labels) > 6 else 0,
+        ha="right" if len(labels) > 6 else "center",
+        fontsize=9,
+    )
     ax.set_ylabel("Number of Students", fontsize=9)
     ax.set_title("Class-Wise Boys & Girls Strength", fontsize=11, fontweight="bold", pad=10)
     ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color="#d0d7de")
@@ -2187,7 +2191,12 @@ def _plot_class_avg_chart(perf_df: pd.DataFrame, term: str):
     ax.set_ylim(0, 112)
     ax.set_yticks([0, 20, 40, 60, 80, 100])
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=25 if len(labels) > 6 else 0, ha="right" if len(labels) > 6 else "center", fontsize=9)
+    ax.set_xticklabels(
+        labels,
+        rotation=25 if len(labels) > 6 else 0,
+        ha="right" if len(labels) > 6 else "center",
+        fontsize=9,
+    )
     ax.set_ylabel("Average Percentage (%)", fontsize=9)
     ax.set_title(f"Class-Wise Average Percentage ({term})", fontsize=11, fontweight="bold", pad=10)
     ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color="#d0d7de")
@@ -2226,7 +2235,6 @@ def render_statistics(user: dict) -> None:
         st.info("Add students first to view school and class statistics.")
         return
 
-    # --- 1. OVERALL STRENGTH & GENDER KPIs ---
     st.subheader("1. School & Class Strength Overview")
     total_students = len(all_students)
     total_boys = sum(1 for s in all_students if normalize_gender(s.get("gender")) == "Boy")
@@ -2273,7 +2281,6 @@ def render_statistics(user: dict) -> None:
 
     st.divider()
 
-    # --- 2. ACADEMIC FILTERS ---
     st.subheader("2. Academic Performance, Position Holders & Marks Range")
     filter_left, filter_right = st.columns([1, 1])
     with filter_left:
@@ -2293,7 +2300,6 @@ def render_statistics(user: dict) -> None:
     with db() as conn:
         raw_classmates = fetch_classmates(conn, target_classes, selected_term)
 
-    # Deduplicate term records per student (preferring rows with saved marks_json)
     by_student: dict[int, dict] = {}
     for row in raw_classmates:
         sid = row["id"]
@@ -2348,7 +2354,6 @@ def render_statistics(user: dict) -> None:
     m3.metric("Passed Students", f"{passed_count} / {len(all_evaluated)}")
     m4.metric("Pass Percentage", f"{pass_rate:.1f}%")
 
-    # --- 3. POSITION HOLDERS (1st, 2nd & 3rd) ---
     st.markdown(f"#### Position Holders — 1st, 2nd & 3rd ({selected_term})")
     rank_medals = {1: "1st", 2: "2nd", 3: "3rd"}
     top_rows = []
@@ -2382,23 +2387,27 @@ def render_statistics(user: dict) -> None:
     else:
         st.info("No position holders available yet.")
 
-    # --- 4. MARKS RANGE DISTRIBUTION (91-100, 81-90, 71-80, etc.) ---
     st.markdown(f"#### Marks Range Distribution ({selected_term})")
     bracket_rows = []
     for minimum, grade_label, band_range, _css in GRADE_BANDS:
-        upper = Decimal("100") if minimum == Decimal("91") else (
-            Decimal("90.99") if minimum == Decimal("81") else
-            Decimal("80.99") if minimum == Decimal("71") else
-            Decimal("70.99") if minimum == Decimal("61") else
-            Decimal("60.99") if minimum == Decimal("51") else
-            Decimal("50.99") if minimum == Decimal("41") else
-            Decimal("40.99") if minimum == Decimal("33") else
-            Decimal("32.99")
+        upper = (
+            Decimal("100")
+            if minimum == Decimal("91")
+            else Decimal("90.99")
+            if minimum == Decimal("81")
+            else Decimal("80.99")
+            if minimum == Decimal("71")
+            else Decimal("70.99")
+            if minimum == Decimal("61")
+            else Decimal("60.99")
+            if minimum == Decimal("51")
+            else Decimal("50.99")
+            if minimum == Decimal("41")
+            else Decimal("40.99")
+            if minimum == Decimal("33")
+            else Decimal("32.99")
         )
-        matched = [
-            e for e in all_evaluated
-            if minimum <= e["percentage"] <= upper
-        ]
+        matched = [e for e in all_evaluated if minimum <= e["percentage"] <= upper]
         boys_in_band = sum(1 for e in matched if e["gender"] == "Boy")
         girls_in_band = sum(1 for e in matched if e["gender"] == "Girl")
         share = (len(matched) * 100 / len(all_evaluated)) if all_evaluated else 0.0
@@ -2422,7 +2431,6 @@ def render_statistics(user: dict) -> None:
 
     st.dataframe(range_df, hide_index=True, use_container_width=True)
 
-    # --- 5. CLASS-WISE ACADEMIC COMPARISON (ALL CLASSES VIEW) ---
     if selected_scope == "All classes" and len(evaluated_by_class) > 1:
         st.markdown(f"#### Class-Wise Academic Summary ({selected_term})")
         perf_rows = []
@@ -2470,3 +2478,37 @@ def render_app(user: dict) -> None:
         render_pdfs(user)
     with stats_tab:
         render_statistics(user)
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="MODEL PUBLIC SCHOOL — Report Cards",
+        page_icon=":school:",
+        layout="wide",
+    )
+    url = database_url()
+    if not database_url_ready(url):
+        render_setup_help()
+        return
+    try:
+        with db() as conn:
+            ready = tables_ready(conn)
+    except Exception as exc:
+        st.title("MODEL PUBLIC SCHOOL")
+        st.error("Could not connect to the database.")
+        st.caption(public_db_error(exc))
+        return
+    if not ready:
+        st.title("MODEL PUBLIC SCHOOL")
+        st.error("The database is connected, but the report-card tables are missing.")
+        st.markdown("Run `schema.sql` in the Supabase SQL editor, then reload this page.")
+        return
+    user = st.session_state.get("user")
+    if not user:
+        render_login()
+        return
+    render_app(user)
+
+
+if __name__ == "__main__":
+    main()
