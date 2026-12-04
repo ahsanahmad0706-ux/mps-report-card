@@ -131,13 +131,16 @@ PBKDF2_ITERATIONS = 200_000
 REMARK_LIMIT = 280
 
 STUDENT_COLUMNS = """
-    s.id, s.sr_no, s.roll_no, s.pen, s.full_name, s.father_name,
+    s.id, s.sr_no, s.roll_no, s.pen, s.full_name, s.gender, s.father_name,
     s.mother_name, s.mobile_no, s.dob, s.class_name, c.class_rank_order
 """
+GENDER_OPTIONS = ("", "Boy", "Girl")
 HEADER_ALIASES = {
     "name": "full_name",
     "student": "full_name",
     "student_name": "full_name",
+    "sex": "gender",
+    "boy_girl": "gender",
     "father": "father_name",
     "fathers_name": "father_name",
     "mother": "mother_name",
@@ -160,7 +163,7 @@ HEADER_ALIASES = {
     "permanent_education_number": "pen",
 }
 CSV_TEMPLATE = (
-    "sr_no,roll_no,pen,full_name,father_name,mother_name,mobile_no,dob,class_name\n"
+    "sr_no,roll_no,pen,full_name,gender,father_name,mother_name,mobile_no,dob,class_name\n"
 )
 plt.rcParams.update({"font.family": "DejaVu Sans", "axes.linewidth": 0.6})
 
@@ -541,7 +544,10 @@ def tables_ready(conn) -> bool:
             """
         )
     ).mappings().one()
-    return all(row.values())
+    ready = all(row.values())
+    if ready:
+        conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS gender TEXT"))
+    return ready
 
 
 def authenticate(username: str, password: str) -> dict | None:
@@ -1014,6 +1020,18 @@ def read_uploaded_table(uploaded) -> pd.DataFrame:
     raise ValueError("Upload a .csv or .xlsx file.")
 
 
+def normalize_gender(value) -> str | None:
+    raw = none_if_blank(value)
+    if raw is None:
+        return None
+    token = raw.strip().lower()
+    if token in {"m", "male", "boy", "boys", "b"}:
+        return "Boy"
+    if token in {"f", "female", "girl", "girls", "g"}:
+        return "Girl"
+    return raw.strip().title()
+
+
 def prepare_upload_rows(frame: pd.DataFrame, allowed: set[str]) -> tuple[list[dict], list[str]]:
     if frame.empty:
         raise ValueError("The file has no data rows.")
@@ -1029,7 +1047,7 @@ def prepare_upload_rows(frame: pd.DataFrame, allowed: set[str]) -> tuple[list[di
             + ", ".join(missing)
             + ". Required columns are full_name and class_name."
         )
-    for column in ("sr_no", "roll_no", "pen", "father_name", "mother_name", "mobile_no", "dob"):
+    for column in ("sr_no", "roll_no", "pen", "gender", "father_name", "mother_name", "mobile_no", "dob"):
         if column not in working.columns:
             working[column] = ""
 
@@ -1051,6 +1069,10 @@ def prepare_upload_rows(frame: pd.DataFrame, allowed: set[str]) -> tuple[list[di
         except ValueError as exc:
             errors.append(f"Row {line_no}: {exc}.")
             continue
+        gender = normalize_gender(raw.get("gender"))
+        if gender not in (None, "Boy", "Girl"):
+            errors.append(f"Row {line_no}: gender must be Boy or Girl.")
+            continue
         roll_no = none_if_blank(raw.get("roll_no"))
         key = duplicate_key(class_name, full_name, roll_no)
         if key in seen:
@@ -1063,6 +1085,7 @@ def prepare_upload_rows(frame: pd.DataFrame, allowed: set[str]) -> tuple[list[di
                 "roll_no": roll_no,
                 "pen": none_if_blank(raw.get("pen")),
                 "full_name": full_name,
+                "gender": gender,
                 "father_name": none_if_blank(raw.get("father_name")),
                 "mother_name": none_if_blank(raw.get("mother_name")),
                 "mobile_no": none_if_blank(raw.get("mobile_no")),
@@ -1104,16 +1127,21 @@ def insert_students(rows: list[dict]) -> tuple[int, list[str]]:
                 )
                 continue
             known.add(key)
-            inserted.append(row)
+            inserted.append(
+                {
+                    **row,
+                    "gender": normalize_gender(row.get("gender")),
+                }
+            )
         if inserted:
             conn.execute(
                 text(
                     """
                     INSERT INTO students (
-                        sr_no, roll_no, pen, full_name, father_name,
+                        sr_no, roll_no, pen, full_name, gender, father_name,
                         mother_name, mobile_no, dob, class_name
                     ) VALUES (
-                        :sr_no, :roll_no, :pen, :full_name, :father_name,
+                        :sr_no, :roll_no, :pen, :full_name, :gender, :father_name,
                         :mother_name, :mobile_no, :dob, :class_name
                     )
                     """
@@ -1490,13 +1518,14 @@ def render_student_form(user: dict, classes: list[str]) -> None:
     with st.form("add_student", clear_on_submit=True):
         left, right = st.columns(2)
         full_name = left.text_input("Full name")
-        father_name = right.text_input("Father's name")
-        mother_name = left.text_input("Mother's name")
-        sr_no = right.text_input("SR No")
-        roll_no = left.text_input("Roll No.")
-        pen = right.text_input("PEN")
-        mobile_no = left.text_input("Mobile No")
-        dob_text = right.text_input("DOB (DD-MM-YYYY)")
+        gender = right.selectbox("Gender", GENDER_OPTIONS, key="add_student_gender")
+        father_name = left.text_input("Father's name")
+        mother_name = right.text_input("Mother's name")
+        sr_no = left.text_input("SR No")
+        roll_no = right.text_input("Roll No.")
+        pen = left.text_input("PEN")
+        mobile_no = right.text_input("Mobile No")
+        dob_text = left.text_input("DOB (DD-MM-YYYY)")
         submitted = st.form_submit_button("Add student", type="primary")
     if not submitted:
         return
@@ -1519,6 +1548,7 @@ def render_student_form(user: dict, classes: list[str]) -> None:
                     "roll_no": none_if_blank(roll_no),
                     "pen": none_if_blank(pen),
                     "full_name": full_name.strip(),
+                    "gender": none_if_blank(gender),
                     "father_name": none_if_blank(father_name),
                     "mother_name": none_if_blank(mother_name),
                     "mobile_no": none_if_blank(mobile_no),
@@ -1539,7 +1569,7 @@ def render_student_form(user: dict, classes: list[str]) -> None:
 def render_bulk_upload(classes: list[str]) -> None:
     st.subheader("Bulk upload")
     st.caption(
-        "Columns: sr_no, roll_no, pen, full_name, father_name, mother_name, "
+        "Columns: sr_no, roll_no, pen, full_name, gender (Boy/Girl), father_name, mother_name, "
         "mobile_no, dob (DD-MM-YYYY), class_name. full_name and class_name are required."
     )
     st.download_button(
@@ -1592,6 +1622,7 @@ def render_student_table(user: dict, classes: list[str]) -> None:
                 "Roll No.": show_text(student["roll_no"]),
                 "PEN": show_text(student["pen"]),
                 "Name": student["full_name"],
+                "Gender": show_text(student.get("gender")),
                 "Father's Name": show_text(student["father_name"]),
                 "Mother's Name": show_text(student["mother_name"]),
                 "Mobile No": show_text(student["mobile_no"]),
@@ -1620,18 +1651,21 @@ def render_edit_student(user: dict, classes: list[str]) -> None:
         labels = [label for label, _student in choices]
         selected_label = st.selectbox("Student", labels, key="edit_student")
         student = dict(choices[labels.index(selected_label)][1])
+        current_gender = normalize_gender(student.get("gender")) or ""
+        gender_idx = GENDER_OPTIONS.index(current_gender) if current_gender in GENDER_OPTIONS else 0
         with st.form(f"edit_student_{student['id']}"):
             left, right = st.columns(2)
             full_name = left.text_input("Full name", value=show_text(student["full_name"]))
-            father_name = right.text_input("Father's name", value=show_text(student["father_name"]))
-            mother_name = left.text_input("Mother's name", value=show_text(student["mother_name"]))
-            sr_no = right.text_input("SR No", value=show_text(student["sr_no"]))
-            roll_no = left.text_input("Roll No.", value=show_text(student["roll_no"]))
-            pen = right.text_input("PEN", value=show_text(student["pen"]))
-            mobile_no = left.text_input("Mobile No", value=show_text(student["mobile_no"]))
-            dob_text = right.text_input("DOB (DD-MM-YYYY)", value=fmt_date(student["dob"]))
+            gender = right.selectbox("Gender", GENDER_OPTIONS, index=gender_idx)
+            father_name = left.text_input("Father's name", value=show_text(student["father_name"]))
+            mother_name = right.text_input("Mother's name", value=show_text(student["mother_name"]))
+            sr_no = left.text_input("SR No", value=show_text(student["sr_no"]))
+            roll_no = right.text_input("Roll No.", value=show_text(student["roll_no"]))
+            pen = left.text_input("PEN", value=show_text(student["pen"]))
+            mobile_no = right.text_input("Mobile No", value=show_text(student["mobile_no"]))
+            dob_text = left.text_input("DOB (DD-MM-YYYY)", value=fmt_date(student["dob"]))
             if user["role"] == "admin":
-                new_class = st.selectbox(
+                new_class = right.selectbox(
                     "Class",
                     classes,
                     index=classes.index(student["class_name"]),
@@ -1658,6 +1692,7 @@ def render_edit_student(user: dict, classes: list[str]) -> None:
                         roll_no = :roll_no,
                         pen = :pen,
                         full_name = :full_name,
+                        gender = :gender,
                         father_name = :father_name,
                         mother_name = :mother_name,
                         mobile_no = :mobile_no,
@@ -1673,6 +1708,7 @@ def render_edit_student(user: dict, classes: list[str]) -> None:
                     "roll_no": none_if_blank(roll_no),
                     "pen": none_if_blank(pen),
                     "full_name": full_name.strip(),
+                    "gender": none_if_blank(gender),
                     "father_name": none_if_blank(father_name),
                     "mother_name": none_if_blank(mother_name),
                     "mobile_no": none_if_blank(mobile_no),
@@ -2040,12 +2076,379 @@ def render_pdfs(user: dict) -> None:
     render_pdf_download(token)
 
 
+def _plot_class_strength_chart(class_df: pd.DataFrame):
+    fig, ax = plt.subplots(figsize=(9.5, 3.8), dpi=140)
+    labels = class_df["Class"].tolist()
+    boys = class_df["Boys"].tolist()
+    girls = class_df["Girls"].tolist()
+    unspecified = class_df["Unspecified"].tolist()
+    x = list(range(len(labels)))
+    has_unspec = any(v > 0 for v in unspecified)
+
+    if has_unspec:
+        w = 0.26
+        b1 = ax.bar([i - w for i in x], boys, width=w, color="#0b3a66", label="Boys")
+        b2 = ax.bar(x, girls, width=w, color="#d0892b", label="Girls")
+        b3 = ax.bar([i + w for i in x], unspecified, width=w, color="#8a99a8", label="Unspecified")
+        bar_groups = [b1, b2, b3]
+    else:
+        w = 0.35
+        b1 = ax.bar([i - w / 2 for i in x], boys, width=w, color="#0b3a66", label="Boys")
+        b2 = ax.bar([i + w / 2 for i in x], girls, width=w, color="#d0892b", label="Girls")
+        bar_groups = [b1, b2]
+
+    max_val = max([1, *boys, *girls, *unspecified])
+    ax.set_ylim(0, max_val * 1.22)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=25 if len(labels) > 6 else 0, ha="right" if len(labels) > 6 else "center", fontsize=9)
+    ax.set_ylabel("Number of Students", fontsize=9)
+    ax.set_title("Class-Wise Boys & Girls Strength", fontsize=11, fontweight="bold", pad=10)
+    ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color="#d0d7de")
+    ax.set_axisbelow(True)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.legend(frameon=False, fontsize=9)
+
+    for group in bar_groups:
+        for bar in group:
+            h = int(bar.get_height())
+            if h > 0:
+                ax.text(
+                    bar.get_x() + bar.get_width() / 2,
+                    h + max_val * 0.025,
+                    str(h),
+                    ha="center",
+                    va="bottom",
+                    fontsize=8,
+                    fontweight="bold",
+                    color="#1c2b3a",
+                )
+    fig.tight_layout()
+    return fig
+
+
+def _plot_marks_range_chart(range_df: pd.DataFrame, scope_label: str, term: str):
+    fig, ax = plt.subplots(figsize=(9.5, 3.8), dpi=140)
+    brackets = range_df["Marks Range (%)"].tolist()
+    counts = range_df["Students"].tolist()
+    colors = ["#1b7a43", "#2b9348", "#0b3a66", "#2563eb", "#d0892b", "#e09f3e", "#d97706", "#c1121f"]
+    x = list(range(len(brackets)))
+    bars = ax.bar(x, counts, width=0.58, color=colors[: len(brackets)])
+
+    max_val = max([1, *counts])
+    ax.set_ylim(0, max_val * 1.22)
+    ax.set_xticks(x)
+    ax.set_xticklabels(brackets, fontsize=8.5)
+    ax.set_ylabel("Number of Students", fontsize=9)
+    ax.set_title(f"Percentage Range Distribution — {scope_label} ({term})", fontsize=11, fontweight="bold", pad=10)
+    ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color="#d0d7de")
+    ax.set_axisbelow(True)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+    total_evaluated = sum(counts)
+    for bar in bars:
+        h = int(bar.get_height())
+        pct = (h * 100 / total_evaluated) if total_evaluated > 0 else 0.0
+        label = f"{h} ({pct:.0f}%)" if h > 0 else "0"
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            h + max_val * 0.025,
+            label,
+            ha="center",
+            va="bottom",
+            fontsize=8,
+            fontweight="bold",
+            color="#1c2b3a",
+        )
+    fig.tight_layout()
+    return fig
+
+
+def _plot_class_avg_chart(perf_df: pd.DataFrame, term: str):
+    fig, ax = plt.subplots(figsize=(9.5, 3.6), dpi=140)
+    labels = perf_df["Class"].tolist()
+    avgs = perf_df["Avg %"].tolist()
+    x = list(range(len(labels)))
+    bars = ax.bar(x, avgs, width=0.52, color="#0b3a66")
+
+    ax.set_ylim(0, 112)
+    ax.set_yticks([0, 20, 40, 60, 80, 100])
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=25 if len(labels) > 6 else 0, ha="right" if len(labels) > 6 else "center", fontsize=9)
+    ax.set_ylabel("Average Percentage (%)", fontsize=9)
+    ax.set_title(f"Class-Wise Average Percentage ({term})", fontsize=11, fontweight="bold", pad=10)
+    ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color="#d0d7de")
+    ax.set_axisbelow(True)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+    for bar in bars:
+        h = bar.get_height()
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            h + 2.2,
+            f"{h:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8,
+            fontweight="bold",
+            color="#1c2b3a",
+        )
+    fig.tight_layout()
+    return fig
+
+
+def render_statistics(user: dict) -> None:
+    with db() as conn:
+        classes = class_names_for(conn, user)
+        if not classes:
+            st.error("No class is assigned to this account.")
+            return
+        if user["role"] == "admin":
+            all_students = fetch_students(conn, school=True)
+        else:
+            all_students = fetch_students(conn, class_name=classes[0])
+
+    if not all_students:
+        st.info("Add students first to view school and class statistics.")
+        return
+
+    # --- 1. OVERALL STRENGTH & GENDER KPIs ---
+    st.subheader("1. School & Class Strength Overview")
+    total_students = len(all_students)
+    total_boys = sum(1 for s in all_students if normalize_gender(s.get("gender")) == "Boy")
+    total_girls = sum(1 for s in all_students if normalize_gender(s.get("gender")) == "Girl")
+    total_unspec = total_students - total_boys - total_girls
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Total Strength", total_students)
+    k2.metric("Total Boys", total_boys, f"{(total_boys * 100 / total_students):.1f}%")
+    k3.metric("Total Girls", total_girls, f"{(total_girls * 100 / total_students):.1f}%")
+    if total_unspec > 0:
+        k4.metric("Gender Not Set", total_unspec, "Update in Manage Students")
+    else:
+        ratio_text = f"{total_boys}:{total_girls}" if total_girls else f"{total_boys}:0"
+        k4.metric("Boys : Girls", ratio_text)
+
+    class_rows = []
+    for cls in classes:
+        cls_students = [s for s in all_students if s["class_name"] == cls]
+        b_cnt = sum(1 for s in cls_students if normalize_gender(s.get("gender")) == "Boy")
+        g_cnt = sum(1 for s in cls_students if normalize_gender(s.get("gender")) == "Girl")
+        u_cnt = len(cls_students) - b_cnt - g_cnt
+        class_rows.append(
+            {
+                "Class": cls,
+                "Total Students": len(cls_students),
+                "Boys": b_cnt,
+                "Girls": g_cnt,
+                "Unspecified": u_cnt,
+            }
+        )
+    class_df = pd.DataFrame(class_rows)
+
+    fig_strength = _plot_class_strength_chart(class_df)
+    try:
+        st.pyplot(fig_strength, use_container_width=True)
+    finally:
+        plt.close(fig_strength)
+
+    display_cols = ["Class", "Total Students", "Boys", "Girls"]
+    if total_unspec > 0:
+        display_cols.append("Unspecified")
+    st.dataframe(class_df[display_cols], hide_index=True, use_container_width=True)
+
+    st.divider()
+
+    # --- 2. ACADEMIC FILTERS ---
+    st.subheader("2. Academic Performance, Position Holders & Marks Range")
+    filter_left, filter_right = st.columns([1, 1])
+    with filter_left:
+        selected_term = st.radio("Select Term", TERMS, horizontal=True, key="stats_term")
+    with filter_right:
+        if user["role"] == "admin":
+            scope_options = ["All classes", *classes]
+            selected_scope = st.selectbox("Filter by Class", scope_options, key="stats_scope")
+        else:
+            selected_scope = classes[0]
+            st.caption(f"Showing class: **{selected_scope}**")
+
+    target_classes = classes if selected_scope == "All classes" else [selected_scope]
+    scoped_students = [s for s in all_students if s["class_name"] in target_classes]
+    student_lookup = {s["id"]: s for s in scoped_students}
+
+    with db() as conn:
+        raw_classmates = fetch_classmates(conn, target_classes, selected_term)
+
+    # Deduplicate term records per student (preferring rows with saved marks_json)
+    by_student: dict[int, dict] = {}
+    for row in raw_classmates:
+        sid = row["id"]
+        if sid not in by_student or row["marks_json"] is not None:
+            by_student[sid] = row
+
+    evaluated_by_class: dict[str, list[dict]] = defaultdict(list)
+    all_evaluated: list[dict] = []
+
+    for sid, row in by_student.items():
+        if row["marks_json"] is None:
+            continue
+        cls = row["class_name"]
+        cfg = class_config(cls)
+        max_single = term_max_marks(cls, selected_term)
+        out_of = max_single * len(cfg["subjects"])
+        total = total_obtained(
+            row["marks_json"],
+            cfg["subjects"],
+            has_ut=cfg["has_ut"],
+            max_single=max_single,
+        )
+        pct = percentage_of(total, out_of)
+        grade, _css = grade_meta(pct, 100)
+        stu_meta = student_lookup.get(sid, {})
+        entry = {
+            "id": sid,
+            "full_name": row["full_name"],
+            "roll_no": show_text(stu_meta.get("roll_no")) or "—",
+            "gender": normalize_gender(stu_meta.get("gender")) or "—",
+            "class_name": cls,
+            "total": total,
+            "out_of": out_of,
+            "percentage": pct,
+            "grade": grade,
+            "passed": pct >= PASS_PERCENT,
+        }
+        evaluated_by_class[cls].append(entry)
+        all_evaluated.append(entry)
+
+    if not all_evaluated:
+        st.info(f"No marks have been saved yet for **{selected_scope}** in **{selected_term}**.")
+        return
+
+    avg_pct = sum(float(e["percentage"]) for e in all_evaluated) / len(all_evaluated)
+    passed_count = sum(1 for e in all_evaluated if e["passed"])
+    pass_rate = (passed_count * 100) / len(all_evaluated)
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Students Evaluated", f"{len(all_evaluated)} / {len(scoped_students)}")
+    m2.metric("Average Percentage", f"{avg_pct:.2f}%")
+    m3.metric("Passed Students", f"{passed_count} / {len(all_evaluated)}")
+    m4.metric("Pass Percentage", f"{pass_rate:.1f}%")
+
+    # --- 3. POSITION HOLDERS (1st, 2nd & 3rd) ---
+    st.markdown(f"#### Position Holders — 1st, 2nd & 3rd ({selected_term})")
+    rank_medals = {1: "1st", 2: "2nd", 3: "3rd"}
+    top_rows = []
+    for cls in target_classes:
+        cls_entries = evaluated_by_class.get(cls, [])
+        if not cls_entries:
+            continue
+        ranks = assign_ranks(cls_entries)
+        ranked_entries = sorted(
+            cls_entries,
+            key=lambda e: (ranks[e["id"]], -e["total"], e["full_name"].lower()),
+        )
+        for entry in ranked_entries:
+            r = ranks[entry["id"]]
+            if r in (1, 2, 3):
+                top_rows.append(
+                    {
+                        "Class": cls,
+                        "Position": rank_medals[r],
+                        "Roll No.": entry["roll_no"],
+                        "Student Name": entry["full_name"],
+                        "Gender": entry["gender"],
+                        "Marks": f"{entry['total']}/{entry['out_of']}",
+                        "Percentage": f"{entry['percentage']:.2f}%",
+                        "Grade": entry["grade"],
+                    }
+                )
+
+    if top_rows:
+        st.dataframe(pd.DataFrame(top_rows), hide_index=True, use_container_width=True)
+    else:
+        st.info("No position holders available yet.")
+
+    # --- 4. MARKS RANGE DISTRIBUTION (91-100, 81-90, 71-80, etc.) ---
+    st.markdown(f"#### Marks Range Distribution ({selected_term})")
+    bracket_rows = []
+    for minimum, grade_label, band_range, _css in GRADE_BANDS:
+        upper = Decimal("100") if minimum == Decimal("91") else (
+            Decimal("90.99") if minimum == Decimal("81") else
+            Decimal("80.99") if minimum == Decimal("71") else
+            Decimal("70.99") if minimum == Decimal("61") else
+            Decimal("60.99") if minimum == Decimal("51") else
+            Decimal("50.99") if minimum == Decimal("41") else
+            Decimal("40.99") if minimum == Decimal("33") else
+            Decimal("32.99")
+        )
+        matched = [
+            e for e in all_evaluated
+            if minimum <= e["percentage"] <= upper
+        ]
+        boys_in_band = sum(1 for e in matched if e["gender"] == "Boy")
+        girls_in_band = sum(1 for e in matched if e["gender"] == "Girl")
+        share = (len(matched) * 100 / len(all_evaluated)) if all_evaluated else 0.0
+        bracket_rows.append(
+            {
+                "Marks Range (%)": f"{band_range}% ({grade_label})",
+                "Grade": grade_label,
+                "Students": len(matched),
+                "Boys": boys_in_band,
+                "Girls": girls_in_band,
+                "Share (%)": f"{share:.1f}%",
+            }
+        )
+    range_df = pd.DataFrame(bracket_rows)
+
+    fig_ranges = _plot_marks_range_chart(range_df, selected_scope, selected_term)
+    try:
+        st.pyplot(fig_ranges, use_container_width=True)
+    finally:
+        plt.close(fig_ranges)
+
+    st.dataframe(range_df, hide_index=True, use_container_width=True)
+
+    # --- 5. CLASS-WISE ACADEMIC COMPARISON (ALL CLASSES VIEW) ---
+    if selected_scope == "All classes" and len(evaluated_by_class) > 1:
+        st.markdown(f"#### Class-Wise Academic Summary ({selected_term})")
+        perf_rows = []
+        for cls in target_classes:
+            cls_entries = evaluated_by_class.get(cls, [])
+            if not cls_entries:
+                continue
+            cls_avg = sum(float(e["percentage"]) for e in cls_entries) / len(cls_entries)
+            cls_pass = sum(1 for e in cls_entries if e["passed"])
+            perf_rows.append(
+                {
+                    "Class": cls,
+                    "Evaluated": len(cls_entries),
+                    "Avg %": round(cls_avg, 2),
+                    "Highest %": f"{max(e['percentage'] for e in cls_entries):.2f}%",
+                    "Pass Rate": f"{(cls_pass * 100 / len(cls_entries)):.1f}%",
+                }
+            )
+        perf_df = pd.DataFrame(perf_rows)
+        fig_avg = _plot_class_avg_chart(perf_df, selected_term)
+        try:
+            st.pyplot(fig_avg, use_container_width=True)
+        finally:
+            plt.close(fig_avg)
+        st.dataframe(perf_df, hide_index=True, use_container_width=True)
+
+
 def render_app(user: dict) -> None:
     st.title("MODEL PUBLIC SCHOOL")
     st.caption("Enter marks, compute results and class ranks, and print A4 report cards.")
     render_sidebar(user)
-    students_tab, marks_tab, pdf_tab = st.tabs(
-        ["Manage Students", "Enter Marks & Remarks", "Generate & Download PDFs"]
+    students_tab, marks_tab, pdf_tab, stats_tab = st.tabs(
+        [
+            "Manage Students",
+            "Enter Marks & Remarks",
+            "Generate & Download PDFs",
+            "School Statistics",
+        ]
     )
     with students_tab:
         render_students(user)
@@ -2053,37 +2456,5 @@ def render_app(user: dict) -> None:
         render_marks(user)
     with pdf_tab:
         render_pdfs(user)
-
-
-def main() -> None:
-    st.set_page_config(
-        page_title="MODEL PUBLIC SCHOOL — Report Cards",
-        page_icon=":school:",
-        layout="wide",
-    )
-    url = database_url()
-    if not database_url_ready(url):
-        render_setup_help()
-        return
-    try:
-        with db() as conn:
-            ready = tables_ready(conn)
-    except Exception as exc:
-        st.title("MODEL PUBLIC SCHOOL")
-        st.error("Could not connect to the database.")
-        st.caption(public_db_error(exc))
-        return
-    if not ready:
-        st.title("MODEL PUBLIC SCHOOL")
-        st.error("The database is connected, but the report-card tables are missing.")
-        st.markdown("Run `schema.sql` in the Supabase SQL editor, then reload this page.")
-        return
-    user = st.session_state.get("user")
-    if not user:
-        render_login()
-        return
-    render_app(user)
-
-
-if __name__ == "__main__":
-    main()
+    with stats_tab:
+        render_statistics(user)
