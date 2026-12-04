@@ -640,7 +640,7 @@ def fetch_students(conn, *, class_name: str | None = None, student_id: int | Non
                 SELECT {STUDENT_COLUMNS}
                 FROM students s
                 JOIN classes c ON c.class_name = s.class_name
-                ORDER BY c.class_rank_order ASC, s.full_name ASC
+                ORDER BY c.class_rank_order ASC, LOWER(BTRIM(s.full_name)) ASC, s.id ASC
                 """
             )
         ).mappings().all()
@@ -652,7 +652,7 @@ def fetch_students(conn, *, class_name: str | None = None, student_id: int | Non
                 FROM students s
                 JOIN classes c ON c.class_name = s.class_name
                 WHERE s.class_name = :class_name
-                ORDER BY s.full_name ASC
+                ORDER BY LOWER(BTRIM(s.full_name)) ASC, s.id ASC
                 """
             ),
             {"class_name": class_name},
@@ -1123,27 +1123,30 @@ def existing_student_keys(conn, class_names: list[str]) -> set[tuple[str, str, s
     return keys
 
 
-def insert_students(rows: list[dict]) -> tuple[int, list[str]]:
+def insert_students(rows: list[dict], *, update_existing: bool = False) -> tuple[int, int, list[str]]:
     if not rows:
-        return 0, []
+        return 0, 0, []
     inserted: list[dict] = []
+    updated: list[dict] = []
     skipped: list[str] = []
     with db() as conn:
         known = existing_student_keys(conn, sorted({row["class_name"] for row in rows}))
         for row in rows:
+            clean_row = {
+                **row,
+                "gender": normalize_gender(row.get("gender")),
+            }
             key = duplicate_key(row["class_name"], row["full_name"], row["roll_no"])
             if key in known:
-                skipped.append(
-                    f"{row['full_name']} ({row['class_name']}) is already on the register and was skipped."
-                )
+                if update_existing:
+                    updated.append(clean_row)
+                else:
+                    skipped.append(
+                        f"{row['full_name']} ({row['class_name']}) is already on the register and was skipped."
+                    )
                 continue
             known.add(key)
-            inserted.append(
-                {
-                    **row,
-                    "gender": normalize_gender(row.get("gender")),
-                }
-            )
+            inserted.append(clean_row)
         if inserted:
             conn.execute(
                 text(
@@ -1159,7 +1162,26 @@ def insert_students(rows: list[dict]) -> tuple[int, list[str]]:
                 ),
                 inserted,
             )
-    return len(inserted), skipped
+        if updated:
+            conn.execute(
+                text(
+                    """
+                    UPDATE students
+                    SET sr_no = COALESCE(:sr_no, sr_no),
+                        pen = COALESCE(:pen, pen),
+                        gender = COALESCE(:gender, gender),
+                        father_name = COALESCE(:father_name, father_name),
+                        mother_name = COALESCE(:mother_name, mother_name),
+                        mobile_no = COALESCE(:mobile_no, mobile_no),
+                        dob = COALESCE(:dob, dob)
+                    WHERE class_name = :class_name
+                      AND lower(btrim(full_name)) = lower(btrim(:full_name))
+                      AND lower(btrim(coalesce(roll_no, ''))) = lower(btrim(coalesce(:roll_no, '')))
+                    """
+                ),
+                updated,
+            )
+    return len(inserted), len(updated), skipped
 
 
 def save_term_record(
@@ -1552,7 +1574,7 @@ def render_student_form(user: dict, classes: list[str]) -> None:
         st.error(str(exc).capitalize() + ".")
         return
     try:
-        inserted, skipped = insert_students(
+        inserted, _updated, skipped = insert_students(
             [
                 {
                     "sr_no": none_if_blank(sr_no),
@@ -1577,31 +1599,72 @@ def render_student_form(user: dict, classes: list[str]) -> None:
         st.warning(skipped[0])
 
 
-def render_bulk_upload(classes: list[str]) -> None:
+def render_bulk_upload(user: dict, classes: list[str]) -> None:
     st.subheader("Bulk upload")
     st.caption(
         "Columns: sr_no, roll_no, pen, full_name, gender (Boy/Girl), father_name, mother_name, "
         "mobile_no, dob (DD-MM-YYYY), class_name. full_name and class_name are required."
     )
-    st.download_button(
-        "Download CSV template",
-        data=CSV_TEMPLATE,
-        file_name="students_template.csv",
-        mime="text/csv",
+    with db() as conn:
+        current_students = (
+            fetch_students(conn, school=True)
+            if user["role"] == "admin"
+            else fetch_students(conn, class_name=classes[0])
+        )
+    export_df = pd.DataFrame(
+        [
+            {
+                "sr_no": show_text(s["sr_no"]),
+                "roll_no": show_text(s["roll_no"]),
+                "pen": show_text(s["pen"]),
+                "full_name": s["full_name"],
+                "gender": show_text(s.get("gender")),
+                "father_name": show_text(s["father_name"]),
+                "mother_name": show_text(s["mother_name"]),
+                "mobile_no": show_text(s["mobile_no"]),
+                "dob": fmt_date(s["dob"]),
+                "class_name": s["class_name"],
+            }
+            for s in current_students
+        ]
     )
+    col_t1, col_t2 = st.columns(2)
+    with col_t1:
+        st.download_button(
+            "Download blank CSV template",
+            data=CSV_TEMPLATE,
+            file_name="students_template.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    with col_t2:
+        st.download_button(
+            f"Download current register ({len(current_students)} students)",
+            data=export_df.to_csv(index=False) if not export_df.empty else CSV_TEMPLATE,
+            file_name="mps_current_students.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
     uploaded = st.file_uploader("CSV or Excel file", type=["csv", "xlsx"])
+    update_existing = st.checkbox(
+        "Update existing matching students (fills in gender and other non-blank columns without duplicating)",
+        key="bulk_update_existing",
+    )
     if uploaded is None or not st.button("Import students", type="primary"):
         return
     try:
         frame = read_uploaded_table(uploaded)
         rows, errors = prepare_upload_rows(frame, set(classes))
-        inserted, skipped = insert_students(rows)
+        inserted, updated, skipped = insert_students(rows, update_existing=update_existing)
     except Exception as exc:
         st.error(f"Could not import the file. {public_db_error(exc)}")
         return
     if inserted:
-        st.success(f"Added {inserted} student(s).")
-    if not inserted and not errors and not skipped:
+        st.success(f"Added {inserted} new student(s).")
+    if updated:
+        st.success(f"Updated {updated} existing student(s).")
+    if not inserted and not updated and not errors and not skipped:
         st.info("Nothing was imported.")
     notes = errors + skipped
     if notes:
@@ -1779,6 +1842,108 @@ def render_delete_student(user: dict, classes: list[str]) -> None:
         st.success(f"Removed {student['full_name']}.")
 
 
+def compute_alphabetical_rolls(
+    students: list[dict],
+    classes: list[str],
+    *,
+    zero_pad: bool = False,
+) -> list[dict]:
+    plan: list[dict] = []
+    for cls in classes:
+        cls_students = sorted(
+            [s for s in students if s["class_name"] == cls],
+            key=lambda s: (show_text(s["full_name"]).lower(), s["id"]),
+        )
+        width = max(2, len(str(len(cls_students)))) if zero_pad else 1
+        for idx, stu in enumerate(cls_students, start=1):
+            new_roll = str(idx).zfill(width) if zero_pad else str(idx)
+            plan.append(
+                {
+                    "id": stu["id"],
+                    "class_name": cls,
+                    "full_name": stu["full_name"],
+                    "father_name": show_text(stu.get("father_name")),
+                    "old_roll": show_text(stu.get("roll_no")) or "—",
+                    "new_roll": new_roll,
+                }
+            )
+    return plan
+
+
+def render_roll_allotment(user: dict, classes: list[str]) -> None:
+    st.subheader("Alphabetical Roll Number Allotment")
+    st.caption(
+        "Automatically arranges students in A–Z alphabetical order within each class "
+        "and assigns a fresh sequence of roll numbers (1, 2, 3...) without affecting saved marks."
+    )
+    col_scope, col_style = st.columns([2, 1])
+    with col_scope:
+        if user["role"] == "admin":
+            scope = st.selectbox(
+                "Target class",
+                ["All classes", *classes],
+                key="roll_allot_scope",
+            )
+        else:
+            scope = classes[0]
+            st.caption(f"Target class: **{scope}**")
+    with col_style:
+        pad_choice = st.selectbox(
+            "Roll number format",
+            ["1, 2, 3...", "01, 02, 03..."],
+            key="roll_allot_format",
+        )
+    zero_pad = pad_choice.startswith("01")
+    target_classes = classes if scope == "All classes" else [scope]
+
+    with db() as conn:
+        students = (
+            fetch_students(conn, school=True)
+            if scope == "All classes"
+            else fetch_students(conn, class_name=scope)
+        )
+
+    if not students:
+        st.info("No students available to allot roll numbers.")
+        return
+
+    plan = compute_alphabetical_rolls(students, target_classes, zero_pad=zero_pad)
+
+    with st.expander("Preview alphabetical order & new roll numbers"):
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Class": item["class_name"],
+                        "Current Roll No.": item["old_roll"],
+                        "New Roll No.": item["new_roll"],
+                        "Student Name": item["full_name"],
+                        "Father's Name": item["father_name"],
+                    }
+                    for item in plan
+                ]
+            ),
+            hide_index=True,
+            use_container_width=True,
+        )
+
+    if st.button("Allot Alphabetical Roll Numbers", type="primary", key="apply_roll_allot_btn"):
+        try:
+            with db() as conn:
+                conn.execute(
+                    text("UPDATE students SET roll_no = :roll_no WHERE id = :id"),
+                    [{"id": item["id"], "roll_no": item["new_roll"]} for item in plan],
+                )
+        except Exception as exc:
+            st.error(f"Could not update roll numbers. {public_db_error(exc)}")
+            return
+        st.success(
+            f"Arranged {len(plan)} student(s) alphabetically and allotted new roll numbers across "
+            f"{'all classes' if scope == 'All classes' else scope}."
+        )
+        st.rerun()
+
+
 def render_students(user: dict) -> None:
     with db() as conn:
         classes = class_names_for(conn, user)
@@ -1787,7 +1952,9 @@ def render_students(user: dict) -> None:
         return
     render_student_form(user, classes)
     st.divider()
-    render_bulk_upload(classes)
+    render_bulk_upload(user, classes)
+    st.divider()
+    render_roll_allotment(user, classes)
     st.divider()
     render_student_table(user, classes)
 
