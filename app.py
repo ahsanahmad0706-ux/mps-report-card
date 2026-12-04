@@ -544,10 +544,22 @@ def tables_ready(conn) -> bool:
             """
         )
     ).mappings().one()
-    ready = all(row.values())
-    if ready:
+    if not all(row.values()):
+        return False
+    has_gender = conn.execute(
+        text(
+            """
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'students'
+              AND column_name = 'gender'
+            """
+        )
+    ).first()
+    if not has_gender:
         conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS gender TEXT"))
-    return ready
+    return True
 
 
 def authenticate(username: str, password: str) -> dict | None:
