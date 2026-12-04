@@ -604,13 +604,19 @@ def authenticate(username: str, password: str) -> dict | None:
     }
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_all_class_names() -> list[str]:
+    with db() as conn:
+        rows = conn.execute(
+            text("SELECT class_name FROM classes ORDER BY class_rank_order ASC")
+        ).mappings().all()
+    return [row["class_name"] for row in rows]
+
+
 def class_names_for(conn, user: dict) -> list[str]:
-    rows = conn.execute(
-        text("SELECT class_name FROM classes ORDER BY class_rank_order ASC")
-    ).mappings().all()
-    names = [row["class_name"] for row in rows]
+    names = _cached_all_class_names()
     if user["role"] == "admin":
-        return names
+        return list(names)
     if user["assigned_class"] in names:
         return [user["assigned_class"]]
     return []
@@ -620,47 +626,54 @@ def can_access_class(user: dict, class_name: str) -> bool:
     return user["role"] == "admin" or class_name == user["assigned_class"]
 
 
-def fetch_students(conn, *, class_name: str | None = None, student_id: int | None = None, school: bool = False) -> list[dict]:
-    if student_id is not None:
-        rows = conn.execute(
-            text(
-                f"""
-                SELECT {STUDENT_COLUMNS}
-                FROM students s
-                JOIN classes c ON c.class_name = s.class_name
-                WHERE s.id = :student_id
-                """
-            ),
-            {"student_id": student_id},
-        ).mappings().all()
-    elif school:
-        rows = conn.execute(
-            text(
-                f"""
-                SELECT {STUDENT_COLUMNS}
-                FROM students s
-                JOIN classes c ON c.class_name = s.class_name
-                ORDER BY c.class_rank_order ASC, LOWER(BTRIM(s.full_name)) ASC, s.id ASC
-                """
-            )
-        ).mappings().all()
-    else:
-        rows = conn.execute(
-            text(
-                f"""
-                SELECT {STUDENT_COLUMNS}
-                FROM students s
-                JOIN classes c ON c.class_name = s.class_name
-                WHERE s.class_name = :class_name
-                ORDER BY LOWER(BTRIM(s.full_name)) ASC, s.id ASC
-                """
-            ),
-            {"class_name": class_name},
-        ).mappings().all()
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_students_query(class_name: str | None, student_id: int | None, school: bool) -> list[dict]:
+    with db() as conn:
+        if student_id is not None:
+            rows = conn.execute(
+                text(
+                    f"""
+                    SELECT {STUDENT_COLUMNS}
+                    FROM students s
+                    JOIN classes c ON c.class_name = s.class_name
+                    WHERE s.id = :student_id
+                    """
+                ),
+                {"student_id": student_id},
+            ).mappings().all()
+        elif school:
+            rows = conn.execute(
+                text(
+                    f"""
+                    SELECT {STUDENT_COLUMNS}
+                    FROM students s
+                    JOIN classes c ON c.class_name = s.class_name
+                    ORDER BY c.class_rank_order ASC, LOWER(BTRIM(s.full_name)) ASC, s.id ASC
+                    """
+                )
+            ).mappings().all()
+        else:
+            rows = conn.execute(
+                text(
+                    f"""
+                    SELECT {STUDENT_COLUMNS}
+                    FROM students s
+                    JOIN classes c ON c.class_name = s.class_name
+                    WHERE s.class_name = :class_name
+                    ORDER BY LOWER(BTRIM(s.full_name)) ASC, s.id ASC
+                    """
+                ),
+                {"class_name": class_name},
+            ).mappings().all()
     return [dict(row) for row in rows]
 
 
-def fetch_classmates(conn, class_names: list[str], term: str) -> list[dict]:
+def fetch_students(conn, *, class_name: str | None = None, student_id: int | None = None, school: bool = False) -> list[dict]:
+    return [dict(row) for row in _cached_students_query(class_name, student_id, school)]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_classmates_query(class_names: tuple[str, ...], term: str) -> list[dict]:
     if not class_names:
         return []
     aliases = list(LEGACY_TERM_ALIASES.get(term, (term,)))
@@ -677,11 +690,19 @@ def fetch_classmates(conn, class_names: list[str], term: str) -> list[dict]:
         bindparam("class_names", expanding=True),
         bindparam("terms", expanding=True),
     )
-    rows = conn.execute(statement, {"terms": aliases, "class_names": class_names}).mappings().all()
+    with db() as conn:
+        rows = conn.execute(statement, {"terms": aliases, "class_names": list(class_names)}).mappings().all()
     return [dict(row) for row in rows]
 
 
-def fetch_records(conn, student_ids: list[int]) -> list[dict]:
+def fetch_classmates(conn, class_names: list[str], term: str) -> list[dict]:
+    if not class_names:
+        return []
+    return [dict(row) for row in _cached_classmates_query(tuple(class_names), term)]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_records_query(student_ids: tuple[int, ...]) -> list[dict]:
     if not student_ids:
         return []
     statement = text(
@@ -691,7 +712,49 @@ def fetch_records(conn, student_ids: list[int]) -> list[dict]:
         WHERE student_id IN :student_ids
         """
     ).bindparams(bindparam("student_ids", expanding=True))
-    rows = conn.execute(statement, {"student_ids": student_ids}).mappings().all()
+    with db() as conn:
+        rows = conn.execute(statement, {"student_ids": list(student_ids)}).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def fetch_records(conn, student_ids: list[int]) -> list[dict]:
+    if not student_ids:
+        return []
+    return [dict(row) for row in _cached_records_query(tuple(student_ids))]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_single_record(student_id: int, term: str) -> dict | None:
+    aliases = list(LEGACY_TERM_ALIASES.get(term, (term,)))
+    statement = text(
+        """
+        SELECT marks_json, co_scholastic_json, teacher_remark, result_date
+        FROM term_records
+        WHERE student_id = :student_id AND term IN :terms
+        ORDER BY CASE WHEN term = :exact_term THEN 0 ELSE 1 END
+        LIMIT 1
+        """
+    ).bindparams(bindparam("terms", expanding=True))
+    with db() as conn:
+        row = conn.execute(
+            statement,
+            {"student_id": student_id, "terms": aliases, "exact_term": term},
+        ).mappings().first()
+    return dict(row) if row else None
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_teachers_list() -> list[dict]:
+    with db() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT username, full_name, role, COALESCE(assigned_class, 'All classes') AS assigned_class
+                FROM teachers
+                ORDER BY role ASC, username ASC
+                """
+            )
+        ).mappings().all()
     return [dict(row) for row in rows]
 
 
@@ -901,6 +964,7 @@ def grade_scale_rows() -> list[dict]:
     ]
 
 
+@st.cache_data(show_spinner=False)
 def monogram_base64() -> str:
     from PIL import Image, ImageChops
 
@@ -924,6 +988,7 @@ def monogram_base64() -> str:
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+@st.cache_data(show_spinner=False)
 def principal_sig_base64() -> str:
     from PIL import Image, ImageChops
 
@@ -1181,6 +1246,8 @@ def insert_students(rows: list[dict], *, update_existing: bool = False) -> tuple
                 ),
                 updated,
             )
+    if inserted or updated:
+        st.cache_data.clear()
     return len(inserted), len(updated), skipped
 
 
@@ -1243,6 +1310,7 @@ def save_term_record(
                 "result_date": result_date,
             },
         )
+    st.cache_data.clear()
 
 
 def student_choices(students: list[dict]) -> list[tuple[str, dict]]:
@@ -1329,17 +1397,8 @@ def render_password_change(user: dict) -> None:
 
 def render_add_teacher() -> None:
     with st.expander("Manage class teachers"):
-        with db() as conn:
-            existing_teachers = conn.execute(
-                text(
-                    """
-                    SELECT username, full_name, role, COALESCE(assigned_class, 'All classes') AS assigned_class
-                    FROM teachers
-                    ORDER BY role ASC, username ASC
-                    """
-                )
-            ).mappings().all()
-            classes = class_names_for(conn, {"role": "admin", "assigned_class": None})
+        existing_teachers = _cached_teachers_list()
+        classes = _cached_all_class_names()
 
         if existing_teachers:
             st.caption("Current accounts")
@@ -1401,6 +1460,7 @@ def render_add_teacher() -> None:
                 else:
                     st.error(f"Could not create the teacher. {message}")
                 return
+            st.cache_data.clear()
             st.success(f"Teacher '{clean_username}' can now sign in for {assigned}.")
             st.rerun()
 
@@ -1507,6 +1567,7 @@ def render_add_teacher() -> None:
                         else:
                             st.error(f"Could not update the teacher. {message}")
                         return
+                    st.cache_data.clear()
                     st.success(f"Updated '{clean_edit_username}' ({edit_assigned}).")
                     st.rerun()
 
@@ -1521,6 +1582,7 @@ def render_add_teacher() -> None:
                     except Exception as exc:
                         st.error(f"Could not delete the teacher. {public_db_error(exc)}")
                         return
+                    st.cache_data.clear()
                     st.success(f"Removed teacher '{old_username}'.")
                     st.rerun()
 
@@ -1605,12 +1667,11 @@ def render_bulk_upload(user: dict, classes: list[str]) -> None:
         "Columns: sr_no, roll_no, pen, full_name, gender (Boy/Girl), father_name, mother_name, "
         "mobile_no, dob (DD-MM-YYYY), class_name. full_name and class_name are required."
     )
-    with db() as conn:
-        current_students = (
-            fetch_students(conn, school=True)
-            if user["role"] == "admin"
-            else fetch_students(conn, class_name=classes[0])
-        )
+    current_students = (
+        _cached_students_query(None, None, True)
+        if user["role"] == "admin"
+        else _cached_students_query(classes[0], None, False)
+    )
     export_df = pd.DataFrame(
         [
             {
@@ -1678,11 +1739,10 @@ def render_student_table(user: dict, classes: list[str]) -> None:
     if user["role"] == "admin":
         selected = st.selectbox("Show class", ["All classes", *classes], key="register_class")
     search = st.text_input("Search by name", key="student_search")
-    with db() as conn:
-        if selected == "All classes":
-            students = fetch_students(conn, school=True)
-        else:
-            students = fetch_students(conn, class_name=selected)
+    if selected == "All classes":
+        students = _cached_students_query(None, None, True)
+    else:
+        students = _cached_students_query(selected, None, False)
     if search.strip():
         needle = search.strip().lower()
         students = [student for student in students if needle in student["full_name"].lower()]
@@ -1716,8 +1776,7 @@ def render_edit_student(user: dict, classes: list[str]) -> None:
         class_name = classes[0] if user["role"] != "admin" else st.selectbox(
             "Class to edit", classes, key="edit_class"
         )
-        with db() as conn:
-            students = fetch_students(conn, class_name=class_name)
+        students = _cached_students_query(class_name, None, False)
         if not students:
             st.info("This class has no students.")
             return
@@ -1795,6 +1854,7 @@ def render_edit_student(user: dict, classes: list[str]) -> None:
         if result.rowcount != 1:
             st.error("The student could not be updated.")
             return
+        st.cache_data.clear()
         st.success("Student details saved.")
 
 
@@ -1803,8 +1863,7 @@ def render_delete_student(user: dict, classes: list[str]) -> None:
         class_name = classes[0] if user["role"] != "admin" else st.selectbox(
             "Class to remove from", classes, key="delete_class"
         )
-        with db() as conn:
-            students = fetch_students(conn, class_name=class_name)
+        students = _cached_students_query(class_name, None, False)
         if not students:
             st.info("This class has no students.")
             return
@@ -1839,6 +1898,7 @@ def render_delete_student(user: dict, classes: list[str]) -> None:
         if result.rowcount != 1:
             st.error("The student could not be deleted.")
             return
+        st.cache_data.clear()
         st.success(f"Removed {student['full_name']}.")
 
 
@@ -1896,12 +1956,11 @@ def render_roll_allotment(user: dict, classes: list[str]) -> None:
     zero_pad = pad_choice.startswith("01")
     target_classes = classes if scope == "All classes" else [scope]
 
-    with db() as conn:
-        students = (
-            fetch_students(conn, school=True)
-            if scope == "All classes"
-            else fetch_students(conn, class_name=scope)
-        )
+    students = (
+        _cached_students_query(None, None, True)
+        if scope == "All classes"
+        else _cached_students_query(scope, None, False)
+    )
 
     if not students:
         st.info("No students available to allot roll numbers.")
@@ -1937,6 +1996,7 @@ def render_roll_allotment(user: dict, classes: list[str]) -> None:
         except Exception as exc:
             st.error(f"Could not update roll numbers. {public_db_error(exc)}")
             return
+        st.cache_data.clear()
         st.success(
             f"Arranged {len(plan)} student(s) alphabetically and allotted new roll numbers across "
             f"{'all classes' if scope == 'All classes' else scope}."
@@ -1945,8 +2005,7 @@ def render_roll_allotment(user: dict, classes: list[str]) -> None:
 
 
 def render_students(user: dict) -> None:
-    with db() as conn:
-        classes = class_names_for(conn, user)
+    classes = class_names_for(None, user)
     if not classes:
         st.error("No class is assigned to this account.")
         return
@@ -1960,38 +2019,24 @@ def render_students(user: dict) -> None:
 
 
 def render_marks(user: dict) -> None:
-    with db() as conn:
-        classes = class_names_for(conn, user)
-        if not classes:
-            st.error("No class is assigned to this account.")
-            return
-        class_name = classes[0] if len(classes) == 1 else st.selectbox("Class", classes, key="marks_class")
-        if not can_access_class(user, class_name):
-            st.error("You can only enter marks for your assigned class.")
-            return
-        term = st.radio("Term", TERMS, horizontal=True, key="marks_term")
-        students = fetch_students(conn, class_name=class_name)
-        if not students:
-            st.info("Add students in this class before entering marks.")
-            return
-        choices = student_choices(students)
-        labels = [label for label, _student in choices]
-        selected_label = st.selectbox("Student", labels, key="marks_student")
-        student = choices[labels.index(selected_label)][1]
-        aliases = list(LEGACY_TERM_ALIASES.get(term, (term,)))
-        statement = text(
-            """
-            SELECT marks_json, co_scholastic_json, teacher_remark, result_date
-            FROM term_records
-            WHERE student_id = :student_id AND term IN :terms
-            ORDER BY CASE WHEN term = :exact_term THEN 0 ELSE 1 END
-            LIMIT 1
-            """
-        ).bindparams(bindparam("terms", expanding=True))
-        record = conn.execute(
-            statement,
-            {"student_id": student["id"], "terms": aliases, "exact_term": term},
-        ).mappings().first()
+    classes = class_names_for(None, user)
+    if not classes:
+        st.error("No class is assigned to this account.")
+        return
+    class_name = classes[0] if len(classes) == 1 else st.selectbox("Class", classes, key="marks_class")
+    if not can_access_class(user, class_name):
+        st.error("You can only enter marks for your assigned class.")
+        return
+    term = st.radio("Term", TERMS, horizontal=True, key="marks_term")
+    students = _cached_students_query(class_name, None, False)
+    if not students:
+        st.info("Add students in this class before entering marks.")
+        return
+    choices = student_choices(students)
+    labels = [label for label, _student in choices]
+    selected_label = st.selectbox("Student", labels, key="marks_student")
+    student = choices[labels.index(selected_label)][1]
+    record = _cached_single_record(student["id"], term)
 
     cfg = class_config(class_name)
     class_subjects = cfg["subjects"]
@@ -2153,16 +2198,14 @@ def render_pdfs(user: dict) -> None:
         "(1st Term, 2nd Term, Final Term). The marks table uses the term selected below."
     )
     term = st.radio("Report term", TERMS, horizontal=True, key="pdf_term")
-    with db() as conn:
-        classes = class_names_for(conn, user)
+    classes = class_names_for(None, user)
     if not classes:
         st.error("No class is assigned to this account.")
         return
 
     st.subheader("1. Single student")
     single_class = classes[0] if len(classes) == 1 else st.selectbox("Class", classes, key="pdf_single_class")
-    with db() as conn:
-        single_students = fetch_students(conn, class_name=single_class)
+    single_students = _cached_students_query(single_class, None, False)
     if not single_students:
         st.info("This class has no students.")
     else:
@@ -2195,8 +2238,7 @@ def render_pdfs(user: dict) -> None:
     st.divider()
     st.subheader("2. Particular whole class")
     class_for_pdf = classes[0] if len(classes) == 1 else st.selectbox("Class", classes, key="pdf_class_name")
-    with db() as conn:
-        class_students = fetch_students(conn, class_name=class_for_pdf)
+    class_students = _cached_students_query(class_for_pdf, None, False)
     st.caption(f"{len(class_students)} student(s), alphabetical by full name, one page each.")
     token = f"class:{class_for_pdf}:{term}"
     if class_students and st.button("Build whole-class PDF", type="primary"):
@@ -2227,8 +2269,7 @@ def render_pdfs(user: dict) -> None:
     if user["role"] != "admin":
         st.info("Whole-school PDFs are available to administrators only.")
         return
-    with db() as conn:
-        school_students = fetch_students(conn, school=True)
+    school_students = _cached_students_query(None, None, True)
     st.caption(
         f"{len(school_students)} student(s), ordered by class rank and then by full name, one page each."
     )
@@ -2388,15 +2429,14 @@ def _plot_class_avg_chart(perf_df: pd.DataFrame, term: str):
 
 
 def render_statistics(user: dict) -> None:
-    with db() as conn:
-        classes = class_names_for(conn, user)
-        if not classes:
-            st.error("No class is assigned to this account.")
-            return
-        if user["role"] == "admin":
-            all_students = fetch_students(conn, school=True)
-        else:
-            all_students = fetch_students(conn, class_name=classes[0])
+    classes = class_names_for(None, user)
+    if not classes:
+        st.error("No class is assigned to this account.")
+        return
+    if user["role"] == "admin":
+        all_students = _cached_students_query(None, None, True)
+    else:
+        all_students = _cached_students_query(classes[0], None, False)
 
     if not all_students:
         st.info("Add students first to view school and class statistics.")
@@ -2464,8 +2504,7 @@ def render_statistics(user: dict) -> None:
     scoped_students = [s for s in all_students if s["class_name"] in target_classes]
     student_lookup = {s["id"]: s for s in scoped_students}
 
-    with db() as conn:
-        raw_classmates = fetch_classmates(conn, target_classes, selected_term)
+    raw_classmates = _cached_classmates_query(tuple(target_classes), selected_term)
 
     by_student: dict[int, dict] = {}
     for row in raw_classmates:
@@ -2657,19 +2696,21 @@ def main() -> None:
     if not database_url_ready(url):
         render_setup_help()
         return
-    try:
-        with db() as conn:
-            ready = tables_ready(conn)
-    except Exception as exc:
-        st.title("MODEL PUBLIC SCHOOL")
-        st.error("Could not connect to the database.")
-        st.caption(public_db_error(exc))
-        return
-    if not ready:
-        st.title("MODEL PUBLIC SCHOOL")
-        st.error("The database is connected, but the report-card tables are missing.")
-        st.markdown("Run `schema.sql` in the Supabase SQL editor, then reload this page.")
-        return
+    if not st.session_state.get("db_ready"):
+        try:
+            with db() as conn:
+                ready = tables_ready(conn)
+        except Exception as exc:
+            st.title("MODEL PUBLIC SCHOOL")
+            st.error("Could not connect to the database.")
+            st.caption(public_db_error(exc))
+            return
+        if not ready:
+            st.title("MODEL PUBLIC SCHOOL")
+            st.error("The database is connected, but the report-card tables are missing.")
+            st.markdown("Run `schema.sql` in the Supabase SQL editor, then reload this page.")
+            return
+        st.session_state["db_ready"] = True
     user = st.session_state.get("user")
     if not user:
         render_login()
