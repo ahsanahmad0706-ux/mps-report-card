@@ -150,6 +150,11 @@
       width: 40%;
     }
 
+    .marks td.avg-col {
+      font-weight: 800;
+      color: #0b3a66;
+    }
+
     .marks tbody tr:nth-child(even) td {
       background: #f6f9fc;
     }
@@ -333,45 +338,63 @@
       <thead>
         <tr>
           <th>Subjects</th>
-          {% if card.has_ut %}
+          {% if card.is_final %}
+          <th>1st Term ({{ card.t1_max }})</th>
+          <th>2nd Term ({{ card.t2_max }})</th>
+          <th>Term 3 ({{ card.t3_max }})</th>
+          <th>Average</th>
+          {% elif card.has_ut %}
           <th>U.T. (20)</th>
           <th>Term (80)</th>
           <th>Marks Obt. (100)</th>
+          <th>Grade</th>
           {% else %}
           <th>Max. Marks</th>
           <th>Marks Obt. ({{ card.term_max }})</th>
-          {% endif %}
           <th>Grade</th>
+          {% endif %}
         </tr>
       </thead>
       <tbody>
         {% for row in card.rows %}
         <tr>
           <td class="subject">{{ row.name }}</td>
-          {% if card.has_ut %}
+          {% if card.is_final %}
+          <td>{{ row.t1 }}</td>
+          <td>{{ row.t2 }}</td>
+          <td>{{ row.t3 }}</td>
+          <td class="avg-col">{{ row.avg }}</td>
+          {% elif card.has_ut %}
           <td>{{ row.ut }}</td>
           <td>{{ row.term }}</td>
           <td>{{ row.obt }}</td>
+          <td class="grade {{ row.css }}">{{ row.grade }}</td>
           {% else %}
           <td>{{ card.term_max }}</td>
           <td>{{ row.obt }}</td>
-          {% endif %}
           <td class="grade {{ row.css }}">{{ row.grade }}</td>
+          {% endif %}
         </tr>
         {% endfor %}
       </tbody>
       <tfoot>
         <tr>
           <td class="subject">Total</td>
-          {% if card.has_ut %}
+          {% if card.is_final %}
+          <td>{{ card.total_t1 }}</td>
+          <td>{{ card.total_t2 }}</td>
+          <td>{{ card.total_t3 }}</td>
+          <td>{{ card.total_avg }}</td>
+          {% elif card.has_ut %}
           <td>{{ card.total_ut }}</td>
           <td>{{ card.total_term }}</td>
           <td>{{ card.total_obt }}</td>
+          <td class="grade {{ card.total_css }}">{{ card.total_grade }}</td>
           {% else %}
           <td>{{ card.total_max }}</td>
           <td>{{ card.total_obt }}</td>
-          {% endif %}
           <td class="grade {{ card.total_css }}">{{ card.total_grade }}</td>
+          {% endif %}
         </tr>
       </tfoot>
     </table>

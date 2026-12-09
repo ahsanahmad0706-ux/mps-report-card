@@ -70,13 +70,13 @@ NURSERY_GRADING: tuple[str, ...] = (
 
 LKG_SUBJECTS: tuple[tuple[str, str], ...] = (
     ("ENG-W", "English Written"),
+    ("ENG-O", "English Oral"),
     ("HIN-W", "Hindi Written"),
+    ("HIN-O", "Hindi Oral"),
     ("MATH-W", "Maths Written"),
     ("URDU-W", "Urdu Written"),
 )
 LKG_GRADING: tuple[str, ...] = (
-    "English Oral",
-    "Hindi Oral",
     "Science & G.K.",
     "Islamic Studies",
     "Drawing",
@@ -101,11 +101,12 @@ UKG_GRADING: tuple[str, ...] = (
 
 DEFAULT_CO_SCHOLASTIC: tuple[str, ...] = ("Conversation", "S.U.P.W", "Art", "Urdu")
 
-TERMS = ("1st Term", "2nd Term", "Final Term")
+TERMS = ("1st Term", "2nd Term", "Term 3")
+PRINT_TERMS = ("1st Term", "2nd Term", "Term 3", "Final Term")
 LEGACY_TERM_ALIASES = {
     "1st Term": ("1st Term", "Term-1"),
     "2nd Term": ("2nd Term", "Term-2"),
-    "Final Term": ("Final Term",),
+    "Term 3": ("Term 3", "Final Term"),
 }
 
 GRADE_BANDS = (
@@ -204,6 +205,22 @@ def term_max_marks(class_name: str | None, term: str) -> int:
     if cfg["has_ut"]:
         return 100
     return 50 if term in ("1st Term", "2nd Term", "Term-1", "Term-2") else 100
+
+
+def canonical_term_name(raw_term: str | None) -> str:
+    val = (raw_term or "").strip()
+    if val in ("1st Term", "Term-1"):
+        return "1st Term"
+    if val in ("2nd Term", "Term-2"):
+        return "2nd Term"
+    if val in ("Term 3", "Final Term"):
+        return "Term 3"
+    return val
+
+
+def fmt_dec(value: Decimal) -> str:
+    text_val = f"{value:.1f}"
+    return text_val[:-2] if text_val.endswith(".0") else text_val
 
 
 def hash_password(password: str, *, salt: str | None = None, iterations: int = PBKDF2_ITERATIONS) -> str:
@@ -679,7 +696,7 @@ def _cached_classmates_query(class_names: tuple[str, ...], term: str) -> list[di
     aliases = list(LEGACY_TERM_ALIASES.get(term, (term,)))
     statement = text(
         """
-        SELECT s.id, s.class_name, s.full_name, tr.marks_json
+        SELECT s.id, s.class_name, s.full_name, tr.term, tr.marks_json
         FROM students s
         LEFT JOIN term_records tr
           ON tr.student_id = s.id
@@ -699,6 +716,36 @@ def fetch_classmates(conn, class_names: list[str], term: str) -> list[dict]:
     if not class_names:
         return []
     return [dict(row) for row in _cached_classmates_query(tuple(class_names), term)]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_all_terms_classmates_query(class_names: tuple[str, ...]) -> list[dict]:
+    if not class_names:
+        return []
+    all_aliases = [
+        alias
+        for t_name in TERMS
+        for alias in LEGACY_TERM_ALIASES.get(t_name, (t_name,))
+    ]
+    statement = text(
+        """
+        SELECT s.id, s.class_name, s.full_name, tr.term, tr.marks_json
+        FROM students s
+        LEFT JOIN term_records tr
+          ON tr.student_id = s.id
+         AND tr.term IN :terms
+        WHERE s.class_name IN :class_names
+        """
+    ).bindparams(
+        bindparam("class_names", expanding=True),
+        bindparam("terms", expanding=True),
+    )
+    with db() as conn:
+        rows = conn.execute(
+            statement,
+            {"terms": all_aliases, "class_names": list(class_names)},
+        ).mappings().all()
+    return [dict(row) for row in rows]
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -759,45 +806,78 @@ def _cached_teachers_list() -> list[dict]:
 
 
 def collect_print_data(conn, students: list[dict], term: str) -> dict:
-    if term not in TERMS:
-        raise ValueError("Choose 1st Term, 2nd Term, or Final Term.")
+    if term not in PRINT_TERMS:
+        raise ValueError("Choose 1st Term, 2nd Term, Term 3, or Final Term.")
     class_names = list(dict.fromkeys(student["class_name"] for student in students))
-    grouped: dict[str, list[dict]] = defaultdict(list)
-    for row in fetch_classmates(conn, class_names, term):
-        grouped[row["class_name"]].append(row)
     rank_map: dict[int, int] = {}
     size_map: dict[str, int] = {}
-    for class_name, rows in grouped.items():
-        cfg = class_config(class_name)
-        max_single = term_max_marks(class_name, term)
-        by_student: dict[int, dict] = {}
-        for row in rows:
-            if row["id"] not in by_student or row["marks_json"] is not None:
-                by_student[row["id"]] = row
-        scored = [
-            {
-                "id": row["id"],
-                "full_name": row["full_name"],
-                "total": total_obtained(
-                    row["marks_json"],
-                    cfg["subjects"],
-                    has_ut=cfg["has_ut"],
-                    max_single=max_single,
-                ),
-            }
-            for row in by_student.values()
-        ]
-        rank_map.update(assign_ranks(scored))
-        size_map[class_name] = len(scored)
+
+    if term == "Final Term":
+        grouped_all: dict[str, list[dict]] = defaultdict(list)
+        for row in _cached_all_terms_classmates_query(tuple(class_names)):
+            grouped_all[row["class_name"]].append(row)
+        for class_name, rows in grouped_all.items():
+            cfg = class_config(class_name)
+            student_names: dict[int, str] = {}
+            by_stu_term: dict[tuple[int, str], dict] = {}
+            for row in rows:
+                sid = row["id"]
+                student_names[sid] = row["full_name"]
+                if row["term"] is not None:
+                    c_term = canonical_term_name(row["term"])
+                    key = (sid, c_term)
+                    if key not in by_stu_term or row["term"] == c_term:
+                        by_stu_term[key] = row
+            scored = []
+            for sid, fname in student_names.items():
+                sum_3 = 0
+                for t_name in TERMS:
+                    rec_row = by_stu_term.get((sid, t_name))
+                    if rec_row and rec_row["marks_json"] is not None:
+                        m_single = term_max_marks(class_name, t_name)
+                        sum_3 += total_obtained(
+                            rec_row["marks_json"],
+                            cfg["subjects"],
+                            has_ut=cfg["has_ut"],
+                            max_single=m_single,
+                        )
+                scored.append({"id": sid, "full_name": fname, "total": sum_3})
+            rank_map.update(assign_ranks(scored))
+            size_map[class_name] = len(scored)
+    else:
+        grouped: dict[str, list[dict]] = defaultdict(list)
+        for row in fetch_classmates(conn, class_names, term):
+            grouped[row["class_name"]].append(row)
+        for class_name, rows in grouped.items():
+            cfg = class_config(class_name)
+            max_single = term_max_marks(class_name, term)
+            by_student: dict[int, dict] = {}
+            for row in rows:
+                if row["id"] not in by_student or row["marks_json"] is not None:
+                    by_student[row["id"]] = row
+            scored = [
+                {
+                    "id": row["id"],
+                    "full_name": row["full_name"],
+                    "total": total_obtained(
+                        row["marks_json"],
+                        cfg["subjects"],
+                        has_ut=cfg["has_ut"],
+                        max_single=max_single,
+                    ),
+                }
+                for row in by_student.values()
+            ]
+            rank_map.update(assign_ranks(scored))
+            size_map[class_name] = len(scored)
+
     records = fetch_records(conn, [student["id"] for student in students])
     record_map: dict[tuple[int, str], dict] = {}
     for row in records:
-        canonical_term = row["term"]
-        if canonical_term == "Term-1":
-            canonical_term = "1st Term"
-        elif canonical_term == "Term-2":
-            canonical_term = "2nd Term"
-        record_map[(row["student_id"], canonical_term)] = row
+        c_term = canonical_term_name(row["term"])
+        key = (row["student_id"], c_term)
+        if key not in record_map or row["term"] == c_term:
+            record_map[key] = row
     return {
         "students": students,
         "rank_map": rank_map,
@@ -873,6 +953,7 @@ def make_card(student: dict, record: dict | None, chart: str, rank: int, class_s
         co_rows.append({"area": area, "grade": grade, "css": CSS_BY_GRADE.get(grade, "")})
     remark = show_text(record.get("teacher_remark")) if record else ""
     return {
+        "is_final": False,
         "chart": chart,
         "term": term,
         "has_ut": has_ut,
@@ -905,6 +986,144 @@ def make_card(student: dict, record: dict | None, chart: str, rank: int, class_s
     }
 
 
+def make_final_card(
+    student: dict,
+    records_by_term: dict[str, dict | None],
+    chart: str,
+    rank: int,
+    class_size: int,
+) -> dict:
+    class_name = show_text(student.get("class_name"))
+    cfg = class_config(class_name)
+    class_subjects = cfg["subjects"]
+    grading_areas = cfg["grading"]
+    has_ut = cfg["has_ut"]
+
+    t1_max = term_max_marks(class_name, "1st Term")
+    t2_max = term_max_marks(class_name, "2nd Term")
+    t3_max = term_max_marks(class_name, "Term 3")
+
+    m1 = as_dict(records_by_term["1st Term"]["marks_json"]) if records_by_term.get("1st Term") else {}
+    m2 = as_dict(records_by_term["2nd Term"]["marks_json"]) if records_by_term.get("2nd Term") else {}
+    m3 = as_dict(records_by_term["Term 3"]["marks_json"]) if records_by_term.get("Term 3") else {}
+
+    rows = []
+    sum_t1 = 0
+    sum_t2 = 0
+    sum_t3 = 0
+
+    for code, name in class_subjects:
+        if code in m1:
+            u1, tm1 = subject_parts(m1, code, has_ut=has_ut, max_single=t1_max)
+            v1 = (u1 or 0) + (tm1 or 0) if has_ut else (tm1 or 0)
+            s1 = str(v1)
+        else:
+            v1 = 0
+            s1 = "—"
+
+        if code in m2:
+            u2, tm2 = subject_parts(m2, code, has_ut=has_ut, max_single=t2_max)
+            v2 = (u2 or 0) + (tm2 or 0) if has_ut else (tm2 or 0)
+            s2 = str(v2)
+        else:
+            v2 = 0
+            s2 = "—"
+
+        if code in m3:
+            u3, tm3 = subject_parts(m3, code, has_ut=has_ut, max_single=t3_max)
+            v3 = (u3 or 0) + (tm3 or 0) if has_ut else (tm3 or 0)
+            s3 = str(v3)
+        else:
+            v3 = 0
+            s3 = "—"
+
+        sum_t1 += v1
+        sum_t2 += v2
+        sum_t3 += v3
+
+        if code in m1 or code in m2 or code in m3:
+            avg_dec = (Decimal(v1 + v2 + v3) / Decimal(3)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            avg_str = fmt_dec(avg_dec)
+        else:
+            avg_str = "—"
+
+        rows.append(
+            {
+                "name": name,
+                "t1": s1,
+                "t2": s2,
+                "t3": s3,
+                "avg": avg_str,
+            }
+        )
+
+    n_subj = len(class_subjects)
+    out_t1 = t1_max * n_subj
+    out_t2 = t2_max * n_subj
+    out_t3 = t3_max * n_subj
+
+    grand_obt = sum_t1 + sum_t2 + sum_t3
+    grand_out = out_t1 + out_t2 + out_t3
+
+    avg_sum_dec = (Decimal(grand_obt) / Decimal(3)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    avg_out_dec = (Decimal(grand_out) / Decimal(3)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    total_avg_str = f"{fmt_dec(avg_sum_dec)}/{fmt_dec(avg_out_dec)}"
+
+    percentage = percentage_of(grand_obt, grand_out)
+    result = result_label(percentage)
+
+    latest_rec = (
+        records_by_term.get("Term 3")
+        or records_by_term.get("2nd Term")
+        or records_by_term.get("1st Term")
+    )
+    co = as_dict(latest_rec["co_scholastic_json"]) if latest_rec else {}
+    co_rows = []
+    for area in grading_areas:
+        grade = show_text(co.get(area)) or "—"
+        co_rows.append({"area": area, "grade": grade, "css": CSS_BY_GRADE.get(grade, "")})
+
+    remark = ""
+    for t_name in ("Term 3", "2nd Term", "1st Term"):
+        rec = records_by_term.get(t_name)
+        if rec and show_text(rec.get("teacher_remark")):
+            remark = show_text(rec.get("teacher_remark"))
+            break
+
+    return {
+        "is_final": True,
+        "chart": chart,
+        "term": "Final Term",
+        "has_ut": False,
+        "t1_max": t1_max,
+        "t2_max": t2_max,
+        "t3_max": t3_max,
+        "grading_title": cfg["grading_title"],
+        "full_name": show_text(student.get("full_name")),
+        "father_name": show_text(student.get("father_name")),
+        "mother_name": show_text(student.get("mother_name")),
+        "sr_no": show_text(student.get("sr_no")),
+        "roll_no": show_text(student.get("roll_no")),
+        "mobile_no": show_text(student.get("mobile_no")),
+        "dob": fmt_date(student.get("dob")),
+        "class_name": class_name,
+        "pen": show_text(student.get("pen")),
+        "rows": rows,
+        "total_t1": f"{sum_t1}/{out_t1}",
+        "total_t2": f"{sum_t2}/{out_t2}",
+        "total_t3": f"{sum_t3}/{out_t3}",
+        "total_avg": total_avg_str,
+        "co_scholastic": co_rows,
+        "total_display": total_avg_str,
+        "percentage": f"{percentage:.2f}%",
+        "result": result,
+        "result_css": "pass" if result == "PASSED" else "fail",
+        "rank": f"{rank}/{class_size}",
+        "result_date": fmt_date(latest_rec.get("result_date")) if latest_rec else "",
+        "remark": remark or "—",
+    }
+
+
 def cards_from_data(payload: dict, on_progress=None) -> list[dict]:
     students = payload["students"]
     cards = []
@@ -921,7 +1140,7 @@ def cards_from_data(payload: dict, on_progress=None) -> list[dict]:
         if has_ut:
             for t_name in TERMS:
                 rec = record_map.get((student["id"], t_name))
-                if rec or t_name == selected_term:
+                if rec or t_name == selected_term or selected_term == "Final Term":
                     scores = (
                         subject_score_list(rec["marks_json"], class_subjects, has_ut=True, max_single=100)
                         if rec
@@ -930,17 +1149,17 @@ def cards_from_data(payload: dict, on_progress=None) -> list[dict]:
                     term_series.append((t_name, scores))
             y_max = 100
         else:
-            y_max = term_max_marks(class_name, selected_term)
+            y_max = 100 if selected_term == "Final Term" else term_max_marks(class_name, selected_term)
             for t_name in TERMS:
                 rec = record_map.get((student["id"], t_name))
-                if rec or t_name == selected_term:
+                if rec or t_name == selected_term or selected_term == "Final Term":
                     t_max = term_max_marks(class_name, t_name)
                     raw_scores = (
                         subject_score_list(rec["marks_json"], class_subjects, has_ut=False, max_single=t_max)
                         if rec
                         else [0] * len(class_subjects)
                     )
-                    if t_max != y_max and t_max > 0:
+                    if selected_term != "Final Term" and t_max != y_max and t_max > 0:
                         scaled = [int(round(s * y_max / t_max)) for s in raw_scores]
                     else:
                         scaled = raw_scores
@@ -948,10 +1167,16 @@ def cards_from_data(payload: dict, on_progress=None) -> list[dict]:
 
         codes = [code for code, _name in class_subjects]
         chart = chart_base64(term_series, codes, y_max=y_max)
-        current = record_map.get((student["id"], selected_term))
         rank = payload["rank_map"][student["id"]]
         class_size = payload["size_map"][class_name]
-        cards.append(make_card(student, current, chart, rank, class_size, selected_term))
+
+        if selected_term == "Final Term":
+            recs = {t_name: record_map.get((student["id"], t_name)) for t_name in TERMS}
+            cards.append(make_final_card(student, recs, chart, rank, class_size))
+        else:
+            current = record_map.get((student["id"], selected_term))
+            cards.append(make_card(student, current, chart, rank, class_size, selected_term))
+
         if on_progress:
             on_progress(index, total)
     return cards
@@ -1284,7 +1509,18 @@ def save_term_record(
     for area in grading_areas:
         grade = show_text(co_scholastic.get(area))
         cleaned_co[area] = grade if grade in GRADE_LETTERS else ""
+    legacy_names = [alias for alias in LEGACY_TERM_ALIASES.get(term, (term,)) if alias != term]
     with db() as conn:
+        if legacy_names:
+            conn.execute(
+                text(
+                    """
+                    DELETE FROM term_records
+                    WHERE student_id = :student_id AND term IN :legacy_terms
+                    """
+                ).bindparams(bindparam("legacy_terms", expanding=True)),
+                {"student_id": student_id, "legacy_terms": legacy_names},
+            )
         conn.execute(
             text(
                 """
@@ -2194,10 +2430,10 @@ def render_pdf_download(token: str) -> None:
 def render_pdfs(user: dict) -> None:
     st.caption(
         "Class rank is calculated for every student in the class, including students "
-        "with no saved marks (they count as 0). The bar chart compares all saved terms "
-        "(1st Term, 2nd Term, Final Term). The marks table uses the term selected below."
+        "with no saved marks (they count as 0). Select 1st Term, 2nd Term, or Term 3 for individual "
+        "term cards, or choose Final Term for the consolidated 3-term average report card."
     )
-    term = st.radio("Report term", TERMS, horizontal=True, key="pdf_term")
+    term = st.radio("Report term", PRINT_TERMS, horizontal=True, key="pdf_term")
     classes = class_names_for(None, user)
     if not classes:
         st.error("No class is assigned to this account.")
