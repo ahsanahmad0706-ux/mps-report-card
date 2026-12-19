@@ -29,6 +29,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import bindparam, create_engine, text
 from sqlalchemy.engine import Engine
@@ -2531,137 +2532,164 @@ def render_pdfs(user: dict) -> None:
     render_pdf_download(token)
 
 
-def _plot_class_strength_chart(class_df: pd.DataFrame):
-    fig, ax = plt.subplots(figsize=(9.5, 3.8), dpi=140)
+def _render_animated_bar_chart(
+    chart_id: str,
+    title: str,
+    labels: list[str],
+    datasets: list[dict],
+    y_label: str,
+    *,
+    y_max: int | None = None,
+    suffix: str = "",
+    height: int = 340,
+) -> None:
+    config = {
+        "type": "bar",
+        "data": {"labels": labels, "datasets": datasets},
+        "options": {
+            "responsive": True,
+            "maintainAspectRatio": False,
+            "animation": {
+                "duration": 950,
+                "easing": "easeOutQuart",
+            },
+            "plugins": {
+                "title": {
+                    "display": True,
+                    "text": title,
+                    "color": "#0b3a66",
+                    "font": {"size": 15, "weight": "bold", "family": "Arial, sans-serif"},
+                    "padding": {"bottom": 14},
+                },
+                "legend": {
+                    "display": len(datasets) > 1,
+                    "position": "top",
+                    "labels": {"color": "#1c2b3a", "font": {"size": 12}},
+                },
+                "tooltip": {
+                    "backgroundColor": "#0b3a66",
+                    "padding": 10,
+                    "cornerRadius": 6,
+                },
+            },
+            "scales": {
+                "x": {
+                    "grid": {"display": False},
+                    "ticks": {"color": "#1c2b3a", "font": {"size": 11}},
+                },
+                "y": {
+                    "beginAtZero": True,
+                    "suggestedMax": y_max,
+                    "title": {
+                        "display": True,
+                        "text": y_label,
+                        "color": "#3e5166",
+                        "font": {"size": 12},
+                    },
+                    "grid": {"color": "#e5ebf2"},
+                    "ticks": {"color": "#3e5166"},
+                },
+            },
+        },
+    }
+
+    html = f"""
+    <div style="position:relative; width:100%; height:{height - 20}px; background:#ffffff; border-radius:8px; padding:8px 12px; box-sizing:border-box;">
+      <canvas id="{chart_id}"></canvas>
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+    <script>
+      const ctx_{chart_id} = document.getElementById("{chart_id}").getContext("2d");
+      const cfg_{chart_id} = {json.dumps(config)};
+      const suf_{chart_id} = {json.dumps(suffix)};
+      if (suf_{chart_id}) {{
+        cfg_{chart_id}.options.plugins.tooltip.callbacks = {{
+          label: (ctx) => `${{ctx.dataset.label ? ctx.dataset.label + ": " : ""}}${{ctx.parsed.y}}${{suf_{chart_id}}}`
+        }};
+      }}
+      new Chart(ctx_{chart_id}, cfg_{chart_id});
+    </script>
+    """
+    components.html(html, height=height)
+
+
+def _render_class_strength_chart(class_df: pd.DataFrame) -> None:
     labels = class_df["Class"].tolist()
-    boys = class_df["Boys"].tolist()
-    girls = class_df["Girls"].tolist()
+    datasets = [
+        {
+            "label": "Boys",
+            "data": class_df["Boys"].tolist(),
+            "backgroundColor": "#0b3a66",
+            "borderRadius": 5,
+        },
+        {
+            "label": "Girls",
+            "data": class_df["Girls"].tolist(),
+            "backgroundColor": "#d0892b",
+            "borderRadius": 5,
+        },
+    ]
     unspecified = class_df["Unspecified"].tolist()
-    x = list(range(len(labels)))
-    has_unspec = any(v > 0 for v in unspecified)
-
-    if has_unspec:
-        w = 0.26
-        b1 = ax.bar([i - w for i in x], boys, width=w, color="#0b3a66", label="Boys")
-        b2 = ax.bar(x, girls, width=w, color="#d0892b", label="Girls")
-        b3 = ax.bar([i + w for i in x], unspecified, width=w, color="#8a99a8", label="Unspecified")
-        bar_groups = [b1, b2, b3]
-    else:
-        w = 0.35
-        b1 = ax.bar([i - w / 2 for i in x], boys, width=w, color="#0b3a66", label="Boys")
-        b2 = ax.bar([i + w / 2 for i in x], girls, width=w, color="#d0892b", label="Girls")
-        bar_groups = [b1, b2]
-
-    max_val = max([1, *boys, *girls, *unspecified])
-    ax.set_ylim(0, max_val * 1.22)
-    ax.set_xticks(x)
-    ax.set_xticklabels(
+    if any(v > 0 for v in unspecified):
+        datasets.append(
+            {
+                "label": "Unspecified",
+                "data": unspecified,
+                "backgroundColor": "#8a99a8",
+                "borderRadius": 5,
+            }
+        )
+    _render_animated_bar_chart(
+        "classStrengthChart",
+        "Class-Wise Boys & Girls Strength",
         labels,
-        rotation=25 if len(labels) > 6 else 0,
-        ha="right" if len(labels) > 6 else "center",
-        fontsize=9,
+        datasets,
+        "Number of Students",
+        height=350,
     )
-    ax.set_ylabel("Number of Students", fontsize=9)
-    ax.set_title("Class-Wise Boys & Girls Strength", fontsize=11, fontweight="bold", pad=10)
-    ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color="#d0d7de")
-    ax.set_axisbelow(True)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.legend(frameon=False, fontsize=9)
-
-    for group in bar_groups:
-        for bar in group:
-            h = int(bar.get_height())
-            if h > 0:
-                ax.text(
-                    bar.get_x() + bar.get_width() / 2,
-                    h + max_val * 0.025,
-                    str(h),
-                    ha="center",
-                    va="bottom",
-                    fontsize=8,
-                    fontweight="bold",
-                    color="#1c2b3a",
-                )
-    fig.tight_layout()
-    return fig
 
 
-def _plot_marks_range_chart(range_df: pd.DataFrame, scope_label: str, term: str):
-    fig, ax = plt.subplots(figsize=(9.5, 3.8), dpi=140)
+def _render_marks_range_chart(range_df: pd.DataFrame, scope_label: str, term: str) -> None:
     brackets = range_df["Marks Range (%)"].tolist()
     counts = range_df["Students"].tolist()
     colors = ["#1b7a43", "#2b9348", "#0b3a66", "#2563eb", "#d0892b", "#e09f3e", "#d97706", "#c1121f"]
-    x = list(range(len(brackets)))
-    bars = ax.bar(x, counts, width=0.58, color=colors[: len(brackets)])
-
-    max_val = max([1, *counts])
-    ax.set_ylim(0, max_val * 1.22)
-    ax.set_xticks(x)
-    ax.set_xticklabels(brackets, fontsize=8.5)
-    ax.set_ylabel("Number of Students", fontsize=9)
-    ax.set_title(f"Percentage Range Distribution — {scope_label} ({term})", fontsize=11, fontweight="bold", pad=10)
-    ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color="#d0d7de")
-    ax.set_axisbelow(True)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-
-    total_evaluated = sum(counts)
-    for bar in bars:
-        h = int(bar.get_height())
-        pct = (h * 100 / total_evaluated) if total_evaluated > 0 else 0.0
-        label = f"{h} ({pct:.0f}%)" if h > 0 else "0"
-        ax.text(
-            bar.get_x() + bar.get_width() / 2,
-            h + max_val * 0.025,
-            label,
-            ha="center",
-            va="bottom",
-            fontsize=8,
-            fontweight="bold",
-            color="#1c2b3a",
-        )
-    fig.tight_layout()
-    return fig
-
-
-def _plot_class_avg_chart(perf_df: pd.DataFrame, term: str):
-    fig, ax = plt.subplots(figsize=(9.5, 3.6), dpi=140)
-    labels = perf_df["Class"].tolist()
-    avgs = perf_df["Avg %"].tolist()
-    x = list(range(len(labels)))
-    bars = ax.bar(x, avgs, width=0.52, color="#0b3a66")
-
-    ax.set_ylim(0, 112)
-    ax.set_yticks([0, 20, 40, 60, 80, 100])
-    ax.set_xticks(x)
-    ax.set_xticklabels(
-        labels,
-        rotation=25 if len(labels) > 6 else 0,
-        ha="right" if len(labels) > 6 else "center",
-        fontsize=9,
+    datasets = [
+        {
+            "label": "Students",
+            "data": counts,
+            "backgroundColor": colors[: len(brackets)],
+            "borderRadius": 5,
+        }
+    ]
+    _render_animated_bar_chart(
+        "marksRangeChart",
+        f"Percentage Range Distribution — {scope_label} ({term})",
+        brackets,
+        datasets,
+        "Number of Students",
+        height=350,
     )
-    ax.set_ylabel("Average Percentage (%)", fontsize=9)
-    ax.set_title(f"Class-Wise Average Percentage ({term})", fontsize=11, fontweight="bold", pad=10)
-    ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color="#d0d7de")
-    ax.set_axisbelow(True)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
 
-    for bar in bars:
-        h = bar.get_height()
-        ax.text(
-            bar.get_x() + bar.get_width() / 2,
-            h + 2.2,
-            f"{h:.1f}%",
-            ha="center",
-            va="bottom",
-            fontsize=8,
-            fontweight="bold",
-            color="#1c2b3a",
-        )
-    fig.tight_layout()
-    return fig
+
+def _render_class_avg_chart(perf_df: pd.DataFrame, term: str) -> None:
+    datasets = [
+        {
+            "label": "Average %",
+            "data": perf_df["Avg %"].tolist(),
+            "backgroundColor": "#0b3a66",
+            "borderRadius": 5,
+        }
+    ]
+    _render_animated_bar_chart(
+        "classAvgChart",
+        f"Class-Wise Average Percentage ({term})",
+        perf_df["Class"].tolist(),
+        datasets,
+        "Average Percentage (%)",
+        y_max=100,
+        suffix="%",
+        height=330,
+    )
 
 
 def render_statistics(user: dict) -> None:
@@ -2711,11 +2739,7 @@ def render_statistics(user: dict) -> None:
         )
     class_df = pd.DataFrame(class_rows)
 
-    fig_strength = _plot_class_strength_chart(class_df)
-    try:
-        st.pyplot(fig_strength, use_container_width=True)
-    finally:
-        plt.close(fig_strength)
+    _render_class_strength_chart(class_df)
 
     display_cols = ["Class", "Total Students", "Boys", "Girls"]
     if total_unspec > 0:
@@ -2865,11 +2889,7 @@ def render_statistics(user: dict) -> None:
         )
     range_df = pd.DataFrame(bracket_rows)
 
-    fig_ranges = _plot_marks_range_chart(range_df, selected_scope, selected_term)
-    try:
-        st.pyplot(fig_ranges, use_container_width=True)
-    finally:
-        plt.close(fig_ranges)
+    _render_marks_range_chart(range_df, selected_scope, selected_term)
 
     st.dataframe(range_df, hide_index=True, use_container_width=True)
 
@@ -2892,11 +2912,7 @@ def render_statistics(user: dict) -> None:
                 }
             )
         perf_df = pd.DataFrame(perf_rows)
-        fig_avg = _plot_class_avg_chart(perf_df, selected_term)
-        try:
-            st.pyplot(fig_avg, use_container_width=True)
-        finally:
-            plt.close(fig_avg)
+        _render_class_avg_chart(perf_df, selected_term)
         st.dataframe(perf_df, hide_index=True, use_container_width=True)
 
 
